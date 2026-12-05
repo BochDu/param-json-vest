@@ -1,0 +1,460 @@
+#include "pjv_state.h"
+#include "pjv_mem.h"
+
+#include <limits.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Memory helpers */
+
+void *pjv_alloc_array(size_t count, size_t width)
+{
+    return count && width && count <= SIZE_MAX / width ? pjv_mem_alloc(count * width) : NULL;
+}
+
+char *pjv_copy_string(const char *s)
+{
+    size_t size = strlen(s) + 1;
+    char *copy = pjv_mem_alloc(size);
+    if (copy) {
+        memcpy(copy, s, size);
+    }
+    return copy;
+}
+
+/* Keys and values */
+
+bool pjv_utf8_valid(const char *text)
+{
+    if (!text) {
+        return false;
+    }
+    const unsigned char *p = (const unsigned char *)text;
+    size_t left = strlen(text);
+    while (left) {
+#if CHAR_BIT == 8
+        if (left >= sizeof(uint32_t)) {
+            uint32_t word;
+            memcpy(&word, p, sizeof(word));
+            if (!(word & UINT32_C(0x80808080))) {
+                p += sizeof(word);
+                left -= sizeof(word);
+                continue;
+            }
+        }
+#endif
+        unsigned lead = *p++;
+        --left;
+        if (lead < 0x80) {
+            continue;
+        }
+        if (lead < 0xc2 || lead > 0xf4) {
+            return false;
+        }
+        unsigned count = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+        unsigned low = lead == 0xe0 ? 0xa0 : lead == 0xf0 ? 0x90 : 0x80;
+        unsigned high = lead == 0xed ? 0x9f : lead == 0xf4 ? 0x8f : 0xbf;
+        if (left < count || *p < low || *p > high) {
+            return false;
+        }
+        ++p;
+        for (unsigned i = 1; i < count; ++i, ++p) {
+            if (*p < 0x80 || *p > 0xbf) {
+                return false;
+            }
+        }
+        left -= count;
+    }
+    return true;
+}
+
+bool pjv_value_valid(const pjv_value *value)
+{
+    switch (value->type) {
+    case PJV_BOOL: return true;
+    case PJV_NUMBER: return isfinite(value->as.number);
+    case PJV_STRING: return pjv_utf8_valid(value->as.string);
+    default: return false;
+    }
+}
+
+bool pjv_param_value_matches(const pjv_param *param, const pjv_value *value)
+{
+    if (value->type != param->type) {
+        return false;
+    }
+    if (value->type != PJV_NUMBER) {
+        return true;
+    }
+    const double number = value->as.number;
+    const pjv_bounds *bounds = param->bounds;
+    return (!bounds || (number >= bounds->min && number <= bounds->max)) &&
+           (!param->integer_only || trunc(number) == number);
+}
+
+bool pjv_value_equal(const pjv_value *a, const pjv_value *b)
+{
+    if (a->type != b->type) {
+        return false;
+    }
+    switch (a->type) {
+    case PJV_BOOL: return a->as.boolean == b->as.boolean;
+    case PJV_NUMBER:
+        return a->as.number == b->as.number &&
+               (a->as.number != 0.0 || !!signbit(a->as.number) == !!signbit(b->as.number));
+    case PJV_STRING: return !strcmp(a->as.string, b->as.string);
+    default: return true;
+    }
+}
+
+static bool own_value(pjv_value *value)
+{
+    if (value->type == PJV_STRING) {
+        value->as.string = pjv_copy_string(value->as.string);
+        return value->as.string != NULL;
+    }
+    return true;
+}
+
+/* Sorted record tables */
+
+int pjv_record_compare(const void *a, const void *b)
+{
+    return pjv_key_compare(((const pjv_record *)a)->key, ((const pjv_record *)b)->key);
+}
+
+static bool pjv_record_has_data(const pjv_record *row)
+{
+    return row->value.type != PJV_NONE || row->write_threshold;
+}
+
+static int compare_lookup_key(pjv_key key, pjv_key candidate, const char **matched_group)
+{
+    if (candidate.group != *matched_group) {
+        int cmp = strcmp(key.group, candidate.group);
+        if (cmp) {
+            return cmp;
+        }
+        *matched_group = candidate.group;
+    }
+    return strcmp(key.key, candidate.key);
+}
+
+const pjv_record *pjv_table_find(const pjv_table *rows, pjv_key key)
+{
+    const char *matched_group = key.group;
+    size_t lo = 0, hi = rows->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const pjv_record *row = &rows->items[mid];
+        int cmp = compare_lookup_key(key, row->key, &matched_group);
+        if (!cmp) {
+            return row;
+        }
+        if (cmp < 0) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return NULL;
+}
+
+bool pjv_table_alloc(pjv_table *rows, size_t count)
+{
+    rows->items = pjv_alloc_array(count, sizeof(*rows->items));
+    return !count || rows->items;
+}
+
+bool pjv_table_append(pjv_table *rows, pjv_key key, const pjv_param *param,
+                      pjv_value value, uint32_t write_threshold)
+{
+    pjv_record row = { .key = key, .value = value, .write_threshold = write_threshold };
+    if (param) {
+        row.key = param->key;
+    } else {
+        size_t group_size = strlen(key.group) + 1, key_size = strlen(key.key) + 1;
+        if (group_size > SIZE_MAX - key_size) {
+            return false;
+        }
+        char *names = pjv_mem_alloc(group_size + key_size);
+        if (!names) {
+            return false;
+        }
+        memcpy(names, key.group, group_size);
+        memcpy(names + group_size, key.key, key_size);
+        row.key = (pjv_key){ names, names + group_size };
+        row.owns_key = true;
+    }
+    if (!own_value(&row.value)) {
+        if (row.owns_key) {
+            pjv_mem_free((void *)row.key.group);
+        }
+        return false;
+    }
+    rows->items[rows->count++] = row;
+    return true;
+}
+
+void pjv_table_release(pjv_table *drop, const pjv_table *keep)
+{
+    size_t j = 0;
+    for (size_t i = 0; i < drop->count; ++i) {
+        const pjv_record *row = &drop->items[i];
+        if (!row->owns_key && row->value.type != PJV_STRING) {
+            continue;
+        }
+        const pjv_record *shared = NULL;
+        if (keep) {
+            while (j < keep->count && pjv_key_compare(keep->items[j].key, row->key) < 0) {
+                ++j;
+            }
+            if (j < keep->count && !pjv_key_compare(keep->items[j].key, row->key)) {
+                shared = &keep->items[j];
+            }
+        }
+        if (row->value.type == PJV_STRING &&
+            (!shared || shared->value.type != PJV_STRING ||
+             shared->value.as.string != row->value.as.string)) {
+            pjv_mem_free((void *)row->value.as.string);
+        }
+        if (row->owns_key && (!shared || shared->key.group != row->key.group)) {
+            pjv_mem_free((void *)row->key.group);
+        }
+    }
+    pjv_mem_free(drop->items);
+    *drop = (pjv_table){0};
+}
+
+pjv_status pjv_table_stage(const pjv_table *old, const pjv_record *edits,
+                          size_t count, size_t length, pjv_table *next)
+{
+    if (!pjv_table_alloc(next, length)) {
+        return PJV_NO_MEMORY;
+    }
+    size_t i = 0, j = 0;
+    while (i < old->count || j < count) {
+        int cmp = j == count ? -1 : i == old->count ? 1 :
+                  pjv_key_compare(old->items[i].key, edits[j].key);
+        if (cmp < 0) {
+            next->items[next->count++] = old->items[i++];
+            continue;
+        }
+        const pjv_record *previous = cmp == 0 ? &old->items[i++] : NULL;
+        pjv_record row = edits[j++];
+        if (!pjv_record_has_data(&row)) {
+            continue;
+        }
+        if (previous) {
+            row.key = previous->key;
+            row.owns_key = previous->owns_key;
+        }
+        if (previous && pjv_value_equal(&row.value, &previous->value)) {
+            row.value = previous->value;
+        } else if (!own_value(&row.value)) {
+            pjv_table_release(next, old);
+            return PJV_NO_MEMORY;
+        }
+        next->items[next->count++] = row;
+    }
+    return PJV_OK;
+}
+
+static int list_key_compare(const void *a, const void *b)
+{
+    return pjv_key_compare(*(const pjv_key *)a, *(const pjv_key *)b);
+}
+
+static size_t retain_rows(const pjv_table *old, const pjv_key *keys, size_t count,
+                          bool keep_listed, pjv_record *out)
+{
+    size_t j = 0, retained = 0;
+    for (size_t i = 0; i < old->count; ++i) {
+        const pjv_record *row = &old->items[i];
+        int cmp = 0;
+        while (j < count && (cmp = pjv_key_compare(keys[j], row->key)) < 0) {
+            ++j;
+        }
+        bool listed = j < count && !cmp;
+        if (listed == keep_listed) {
+            if (out) {
+                out[retained] = *row;
+            }
+            ++retained;
+        }
+    }
+    return retained;
+}
+
+pjv_status pjv_table_stage_revert(const pjv_table *old, pjv_revert_mode mode,
+                                  const pjv_key *keys, size_t count, pjv_table *next, bool *changed)
+{
+    *changed = false;
+    if (!old->count || (!count && mode == PJV_REVERT_LIST)) {
+        return PJV_OK;
+    }
+    if (!count) {
+        *changed = true;
+        return PJV_OK;
+    }
+    pjv_key *sorted = NULL;
+    for (size_t i = 1; i < count; ++i) {
+        if (pjv_key_compare(keys[i - 1], keys[i]) > 0) {
+            sorted = pjv_alloc_array(count, sizeof(*keys));
+            if (!sorted) {
+                return PJV_NO_MEMORY;
+            }
+            memcpy(sorted, keys, count * sizeof(*keys));
+            qsort(sorted, count, sizeof(*sorted), list_key_compare);
+            keys = sorted;
+            break;
+        }
+    }
+
+    bool keep_listed = mode == PJV_REVERT_EXCEPT_LIST;
+    size_t retained = retain_rows(old, keys, count, keep_listed, NULL);
+    pjv_status status = PJV_OK;
+    if (retained != old->count) {
+        if (!pjv_table_alloc(next, retained)) {
+            status = PJV_NO_MEMORY;
+        } else {
+            if (retained) {
+                next->count = retain_rows(old, keys, count, keep_listed, next->items);
+            }
+            *changed = true;
+        }
+    }
+    pjv_mem_free(sorted);
+    return status;
+}
+
+/* Configuration index and effective values */
+
+static int param_compare(const void *a, const void *b)
+{
+    return pjv_key_compare((*(const pjv_param *const *)a)->key,
+                           (*(const pjv_param *const *)b)->key);
+}
+
+const pjv_param *pjv_state_find_param(const pjv_file_state *file, pjv_key key)
+{
+    const char *matched_group = key.group;
+    size_t lo = 0, hi = file->config->param_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const pjv_param *param = pjv_state_param_at(file, mid);
+        int cmp = compare_lookup_key(key, param->key, &matched_group);
+        if (!cmp) {
+            return param;
+        }
+        if (cmp < 0) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return NULL;
+}
+
+static bool valid_param(const pjv_param *param, const char *validated_group)
+{
+    if (!pjv_has_key(param->key) ||
+        (param->key.group != validated_group && !pjv_utf8_valid(param->key.group)) ||
+        !pjv_utf8_valid(param->key.key) ||
+        (param->type != PJV_BOOL && param->type != PJV_NUMBER && param->type != PJV_STRING)) {
+        return false;
+    }
+    const pjv_bounds *bounds = param->bounds;
+    if (((bounds || param->integer_only) && param->type != PJV_NUMBER) ||
+        (bounds && (!isfinite(bounds->min) || !isfinite(bounds->max) || bounds->min > bounds->max))) {
+        return false;
+    }
+    const pjv_value *value = &param->default_value;
+    return value->type == PJV_NONE ||
+           (value->type == param->type && pjv_value_valid(value) &&
+            (!param->integer_only || pjv_param_value_matches(param, value)));
+}
+
+pjv_status pjv_state_prepare(pjv_file_state *file, const pjv_file_config *cfg)
+{
+    if (!pjv_has_text(cfg->path) || !pjv_has_text(cfg->default_id) ||
+        !pjv_utf8_valid(cfg->default_id) || (cfg->name && !pjv_has_text(cfg->name)) ||
+        (cfg->param_count && !cfg->params)) {
+        return PJV_INVALID_ARGUMENT;
+    }
+    file->config = cfg;
+    bool sorted = true;
+    pjv_key previous = {0};
+    for (size_t i = 0; i < cfg->param_count; ++i) {
+        const pjv_param *param = &cfg->params[i];
+        if (!valid_param(param, previous.group)) {
+            return PJV_INVALID_ARGUMENT;
+        }
+        if (sorted && i && pjv_key_compare(previous, param->key) >= 0) {
+            sorted = false;
+        }
+        previous = param->key;
+    }
+    if (sorted) {
+        return PJV_OK;
+    }
+    file->order = pjv_alloc_array(cfg->param_count, sizeof(*file->order));
+    if (!file->order) {
+        return PJV_NO_MEMORY;
+    }
+    for (size_t i = 0; i < cfg->param_count; ++i) {
+        file->order[i] = &cfg->params[i];
+    }
+    qsort(file->order, cfg->param_count, sizeof(*file->order), param_compare);
+    for (size_t i = 1; i < cfg->param_count; ++i) {
+        if (!pjv_key_compare(file->order[i - 1]->key, file->order[i]->key)) {
+            return PJV_INVALID_ARGUMENT;
+        }
+    }
+    return PJV_OK;
+}
+
+void pjv_state_clear_disk_defaults(pjv_file_state *file)
+{
+    pjv_mem_free(file->disk_default_id);
+    file->disk_default_id = NULL;
+    pjv_table_release(&file->disk_defaults, NULL);
+}
+
+void pjv_state_release(pjv_file_state *file)
+{
+    pjv_state_clear_disk_defaults(file);
+    pjv_table_release(&file->overrides, NULL);
+    pjv_mem_free(file->order);
+    *file = (pjv_file_state){0};
+}
+
+bool pjv_state_has_key(const pjv_file_state *file, pjv_key key)
+{
+    return pjv_state_find_param(file, key) ||
+           (file->disk_defaults.count && pjv_table_find(&file->disk_defaults, key)) ||
+           (file->overrides.count && pjv_table_find(&file->overrides, key));
+}
+
+pjv_status pjv_state_get(const pjv_file_state *file, pjv_key key, pjv_value *out)
+{
+    const pjv_record *override = file->overrides.count ? pjv_table_find(&file->overrides, key) : NULL;
+    if (override && override->value.type != PJV_NONE) {
+        *out = override->value;
+        return PJV_OK;
+    }
+    if (file->disk_defaults.count) {
+        const pjv_record *def = pjv_table_find(&file->disk_defaults, key);
+        if (def) {
+            *out = def->value;
+            return PJV_OK;
+        }
+    }
+    const pjv_param *param = pjv_state_find_param(file, key);
+    if (!file->disk_default_id && param && param->default_value.type != PJV_NONE) {
+        *out = param->default_value;
+        return PJV_OK;
+    }
+    return param || override ? PJV_NO_VALUE : PJV_NOT_FOUND;
+}

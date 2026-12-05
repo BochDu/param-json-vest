@@ -1,0 +1,206 @@
+#ifndef PJV_H
+#define PJV_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct pjv pjv;
+
+typedef enum {
+    PJV_OK = 0,
+    PJV_INVALID_ARGUMENT,
+    PJV_NOT_FOUND,
+    PJV_NO_VALUE,
+    PJV_DENIED,
+    PJV_VALIDATION_FAILED,
+    PJV_FORMAT_ERROR,
+    PJV_STORAGE_ERROR,
+    PJV_NO_MEMORY
+} pjv_status;
+
+typedef enum {
+    PJV_NONE = 0, /* An absent default; not a parameter type or writable value. */
+    PJV_BOOL,
+    PJV_NUMBER,
+    PJV_STRING
+} pjv_type;
+
+typedef struct {
+    pjv_type type;
+    union {
+        bool boolean;
+        double number;
+        const char *string;
+    } as;
+} pjv_value;
+
+/* A key within one file, used in parameter tables and maintenance. */
+typedef struct {
+    const char *group;
+    const char *key;
+} pjv_key;
+
+/* A complete parameter reference for reads and writes. */
+typedef struct {
+    const char *file;
+    pjv_key key;
+} pjv_ref;
+
+typedef struct {
+    pjv_ref ref;
+    pjv_value value;
+} pjv_entry;
+
+/* Static parameter metadata. See pjv_schema.h for C11 configuration helpers. */
+
+typedef struct {
+    double min, max;
+} pjv_bounds;
+
+typedef struct {
+    pjv_key key;
+    pjv_type type;
+    pjv_value default_value;
+    const pjv_bounds *bounds; /* Inclusive bounds on writes and all integer-only values. */
+    bool integer_only; /* Optional for PJV_NUMBER; require an integral double. */
+} pjv_param;
+
+typedef struct {
+    const char *path;
+    const char *default_id;
+    const pjv_param *params;
+    size_t param_count;
+    const char *name; /* Optional logical name for all calls; storage uses path. */
+    bool restricted_write; /* Require authorization for explicit parameter writes. */
+} pjv_file_config;
+
+/* Integration configuration */
+
+typedef struct {
+    const char *name; /* Nonempty and unique within source_list. */
+    uint32_t level; /* Application-defined write level (write_level). */
+} pjv_source;
+
+typedef struct {
+    void *user;
+    /* On PJV_OK, return *size bytes followed by a NUL. The library only reads
+       the buffer. On failure the backend keeps ownership; PJV_NOT_FOUND means missing. */
+    pjv_status (*read_all)(void *user, const char *path, char **json, size_t *size);
+    /* Required. Borrow size bytes (excluding the NUL) only during the call.
+       On failure the previous data must be intact. */
+    pjv_status (*replace_atomic)(void *user, const char *path, const char *json, size_t size);
+    /* Called once with the read buffer and size after each PJV_OK read, even on
+       decode failure. If omitted, buffers must be compatible with standard free().
+       Required in PJV_REQUIRE_RELEASE_READ builds. */
+    void (*release_read)(void *user, char *json, size_t size);
+} pjv_storage;
+
+/* Application authorization for writing to a restricted file. Return true
+   to let the entire batch proceed to the normal write checks. A source name
+   is not proof of identity. */
+typedef bool (*pjv_authorize)(void *user, const char *file, const char *source);
+
+typedef struct {
+    struct {
+        const pjv_file_config *ptr;
+        size_t count;
+    } file_list;
+    struct {
+        const pjv_source *ptr;
+        size_t count;
+    } source_list;
+    pjv_storage storage;
+    struct {
+        /* Shared by restricted files. Without cb, their explicit writes are denied. */
+        pjv_authorize cb;
+        void *user_ctx;
+    } auth;
+} pjv_config;
+
+/* Loads snapshots without writing them. A JSON null in a value field or a
+   saved value violating an integer-only parameter's constraints returns
+   PJV_FORMAT_ERROR. An invalid built-in default returns PJV_INVALID_ARGUMENT.
+   Keep the configuration alive and unchanged until close.
+   Concurrent calls on the same handle are not supported, even for reads. The
+   library does not lock the handle. When sharing it across threads, use the same
+   caller-owned mutex for all calls, including pjv_close, and ensure no thread
+   uses it after close. Callbacks must not re-enter the same handle. */
+pjv_status pjv_open(const pjv_config *config, pjv **out);
+void pjv_close(pjv *ctx);
+
+/* File names in references and maintenance calls use the configured name,
+   or the path when no name is set. */
+
+/* Read the explicit value if present, otherwise the default. A known key with
+   neither returns PJV_NO_VALUE. Typed reads return PJV_VALIDATION_FAILED if
+   the effective value has a different type. On failure, out is unchanged.
+   Strings are borrowed until the next successful mutation of that file or close.
+   For a shared handle, keep the mutex held while using the string. Copy the
+   string before unlocking if it is needed later or by another thread. */
+pjv_status pjv_get_bool(const pjv *ctx, pjv_ref ref, bool *out);
+pjv_status pjv_get_number(const pjv *ctx, pjv_ref ref, double *out);
+pjv_status pjv_get_string(const pjv *ctx, pjv_ref ref, const char **out);
+/* Use for dynamic reads; inspect out->type before accessing its payload.
+   PJV_STRING results have the same borrowing rules as pjv_get_string. */
+pjv_status pjv_get(const pjv *ctx, pjv_ref ref, pjv_value *out);
+
+/* Write one explicit value. Single writes follow the same validation,
+   authorization and persistence rules as a batch of one. */
+pjv_status pjv_write_bool(pjv *ctx, pjv_ref ref, const char *source, bool value);
+pjv_status pjv_write_number(pjv *ctx, pjv_ref ref, const char *source, double value);
+pjv_status pjv_write_string(pjv *ctx, pjv_ref ref, const char *source, const char *value);
+pjv_status pjv_write(pjv *ctx, pjv_ref ref, const char *source, pjv_value value);
+
+/* Build tagged values for generic writes and batch entries. The string
+   constructor borrows its argument; keep inputs valid through the write. */
+pjv_value pjv_value_bool(bool value);
+pjv_value pjv_value_number(double value);
+pjv_value pjv_value_string(const char *value);
+
+/* Atomically write entries to the file named by the first entry. After
+   resolving that file, references to another file or empty or duplicate keys
+   return PJV_INVALID_ARGUMENT. Keep inputs unchanged during the call. A NULL
+   or empty source or a missing array with nonzero count is invalid.
+   After basic request checks, a restricted file's nonempty batch calls auth.cb
+   once before parameter lookup, threshold checks, and value validation.
+   An unknown source, missing required callback, denied file write, or write
+   level below a key's threshold returns PJV_DENIED. A type mismatch or a
+   violation of numeric bounds or an integer-only constraint returns
+   PJV_VALIDATION_FAILED.
+   With count == 0 and a valid ctx, validate only source, ignoring entries.
+   No authorization or storage commit occurs. */
+pjv_status pjv_write_batch(pjv *ctx, const char *source, const pjv_entry *entries, size_t count);
+
+/* Direct maintenance does not take a source or call auth.cb.
+   Callers must control access. */
+
+/* Creates a missing snapshot or replaces its defaults, preserving explicit
+   values and thresholds. Skips saving when the default ID and values match. */
+pjv_status pjv_sync_defaults(pjv *ctx, const char *file);
+
+typedef enum {
+    PJV_REVERT_LIST,
+    PJV_REVERT_EXCEPT_LIST,
+    PJV_REVERT_ALL
+} pjv_revert_mode;
+
+/* Revert selected keys in one commit: clear explicit values and reset write
+   thresholds to zero, without changing defaults.
+   PJV_REVERT_LIST selects the listed keys; an empty list changes nothing.
+   PJV_REVERT_EXCEPT_LIST selects all unlisted keys; an empty list selects all.
+   PJV_REVERT_ALL selects all keys and requires keys == NULL and count == 0. */
+pjv_status pjv_revert(pjv *ctx, const char *file, pjv_revert_mode mode,
+                      const pjv_key *keys, size_t count);
+
+/* Resets only the write threshold to zero; the value is unchanged. */
+pjv_status pjv_reset_threshold(pjv *ctx, const char *file, pjv_key key);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -1,0 +1,17 @@
+#define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(private)
+
+PJV_SCHEMA(
+    (.name = "private",
+     .default_id = "demo-private-v1",
+     .restricted_write = true),
+
+    PJV_ROW_INTEGER(service, calibration_interval_days, 180, PJV_BOUNDS(1, 730))
+    PJV_ROW_STRING(service, diagnostics_level, "basic")
+    PJV_ROW_BOOL(service, maintenance_mode, false)
+    PJV_ROW_INTEGER(service, report_retention_days, 30, PJV_BOUNDS(1, 365))
+    PJV_ROW_STRING(service, service_window, "02:00-04:00 UTC")
+    PJV_ROW_STRING(service, support_channel, "onsite")
+    PJV_ROW_STRING(service, work_order_prefix, "DEMO")
+)
+
+#undef PJV_SCHEMA_SYMBOL

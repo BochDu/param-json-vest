@@ -1,0 +1,15 @@
+#define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(test_schema)
+PJV_SCHEMA(
+    (.path = "named.json", .name = "settings", .default_id = "schema-v1"),
+    PJV_ROW_BOOL(control, enabled, true)
+    PJV_ROW_INTEGER(control, level, 3, PJV_BOUNDS(1, 5))
+)
+#undef PJV_SCHEMA_SYMBOL
+
+#define PJV_SCHEMA_SYMBOL pjv_test_path_schema
+PJV_SCHEMA(
+    (.path = "unnamed.json", .default_id = "schema-v1"),
+    PJV_ROW_NUMBER(control, level, 2, PJV_NO_BOUNDS)
+    PJV_ROW_STRING(control, title, "fallback")
+)
+#undef PJV_SCHEMA_SYMBOL
