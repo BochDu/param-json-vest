@@ -373,7 +373,7 @@ static bool valid_param(const pjv_param *param, const char *validated_group)
     const pjv_value *value = &param->default_value;
     return value->type == PJV_NONE ||
            (value->type == param->type && pjv_value_valid(value) &&
-            (!param->integer_only || pjv_param_value_matches(param, value)));
+            pjv_param_value_matches(param, value));
 }
 
 pjv_status pjv_state_prepare(pjv_file_state *file, const pjv_file_config *cfg)

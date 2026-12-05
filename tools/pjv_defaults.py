@@ -46,11 +46,10 @@ def value_literal(kind, data, *, integer_only, limits):
         return "{ .type = PJV_BOOL, .as.boolean = " + ("true" if data else "false") + " }", [kind, data]
     if kind == "number":
         value = number(data)
-        if integer_only:
-            if not value.is_integer():
-                raise ValueError("integer-only default must be an integer")
-            if limits is not None and not limits[0] <= value <= limits[1]:
-                raise ValueError("integer-only default is outside its range")
+        if integer_only and not value.is_integer():
+            raise ValueError("integer-only default must be an integer")
+        if limits is not None and not limits[0] <= value <= limits[1]:
+            raise ValueError("numeric default is outside its range")
         literal = value.hex()
         return f"{{ .type = PJV_NUMBER, .as.number = {literal} }}", [kind, literal]
     if kind == "string":

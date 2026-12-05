@@ -55,7 +55,7 @@ if (status == PJV_OK && timeout_ms > 1500) {
 
 `.def` 清单同时定义参数表和编译期键引用。调用处用 `PJV_SCHEMA_DECLARE` 包含清单，每份清单只在一个 `.c` 中用 `PJV_SCHEMA_DEFINE` 定义；用法见 [`demo.c`](examples/demo.c) 和 [`pjv_schema.h`](pjv_schema.h)。若运行时才设置 `.path`，请在清单声明稳定的 `.name`。
 
-- 普通数值用 `PJV_ROW_NUMBER`；可用 `PJV_BOUNDS(min, max)` 指定闭区间，或 `PJV_NO_BOUNDS` 不限范围。见 [`display.def`](examples/params/display.def)。
+- 普通数值用 `PJV_ROW_NUMBER`；`PJV_BOUNDS(min, max)` 指定写入值和内置默认值的闭区间，`PJV_NO_BOUNDS` 不限范围。见 [`display.def`](examples/params/display.def)。
 - 整数用 `PJV_ROW_INTEGER`，例如 [`machine.def`](examples/params/machine.def) 的 `retry_limit`。手写表用 `PJV_PARAM_INTEGER`；[JSON 清单](tests/fixtures/defaults.json)用 `"type": "number"` 加 `"integer_only": true`。字段仍是 `PJV_NUMBER`：`3` 和 `3.0` 等价，`3.5` 不会被截断为整数。
 
 **升级已有字段**：启用整数约束前，备份快照并检查历史默认值和显式值是否为范围内的整数。不合规时 `pjv_open` 返回 `PJV_FORMAT_ERROR`，不会改写快照；仅更新 `default_id` 不能修复。

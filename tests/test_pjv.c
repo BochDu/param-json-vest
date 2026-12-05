@@ -851,8 +851,22 @@ static void test_bounds_config(void)
 
     param = app_params[0];
     param.bounds = &zero_only;
+    const double out_of_range[] = { -0.5, 0.5 };
+    for (size_t i = 0; i < COUNT(out_of_range); ++i) {
+        param.default_value.as.number = out_of_range[i];
+        EXPECT(pjv_open(&cfg, &ctx), PJV_INVALID_ARGUMENT);
+        CHECK(!ctx && !db.reads[0] && !db.attempts[0]);
+    }
+
+    param.default_value = (pjv_value){0};
     ctx = open_config(&cfg);
-    number_is(ctx, APP, VOLUME, 5);
+    double value;
+    EXPECT(pjv_get_number(ctx, ((pjv_ref){ APP, VOLUME }), &value), PJV_NO_VALUE);
+    pjv_close(ctx);
+
+    param.default_value = pjv_value_number(0);
+    ctx = open_config(&cfg);
+    number_is(ctx, APP, VOLUME, 0);
     EXPECT(set_number(ctx, APP, VOLUME, "worker", 1), PJV_VALIDATION_FAILED);
     CHECK(!db.attempts[0]);
     EXPECT(set_number(ctx, APP, VOLUME, "worker", 0), PJV_OK);

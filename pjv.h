@@ -66,7 +66,8 @@ typedef struct {
     pjv_key key;
     pjv_type type;
     pjv_value default_value;
-    const pjv_bounds *bounds; /* Inclusive bounds on writes and all integer-only values. */
+    /* Inclusive bounds on built-in defaults, writes, and saved integer-only values. */
+    const pjv_bounds *bounds;
     bool integer_only; /* Optional for PJV_NUMBER; require an integral double. */
 } pjv_param;
 

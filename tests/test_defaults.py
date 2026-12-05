@@ -68,6 +68,22 @@ class DefaultsGeneratorTests(unittest.TestCase):
         self.assertNotEqual(added["board"], absent["board"])
         self.assertEqual(added["aux"], original["aux"])
 
+    def test_numeric_default_range(self):
+        entry = {"type": "number", "range": [-0.5, 0.5]}
+        data = {"board": {"io": {"x": entry}}}
+        self.generate(data)
+        for value in (-0.5, 0.5):
+            with self.subTest(value=value):
+                entry["default"] = value
+                previous = self.generate(data)
+        for value in (-1.0, 1.0):
+            with self.subTest(value=value):
+                entry["default"] = value
+                completed = self.run_generator(json.dumps(data))
+                self.assertEqual(completed.returncode, 1, completed.stderr)
+                self.assertIn("default is outside its range", completed.stderr)
+                self.assertEqual(self.header.read_text(encoding="ascii"), previous)
+
     def test_invalid_schema_preserves_existing_header(self):
         cases = (
             ("malformed JSON", "{", "Expecting property name"),
