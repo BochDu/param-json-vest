@@ -30,6 +30,7 @@ typedef struct {
 /* Memory helpers. */
 void *pjv_alloc_array(size_t count, size_t width);
 char *pjv_copy_string(const char *s);
+char *pjv_copy_string_n(const char *s, size_t length);
 
 /* Keys and values. */
 static inline bool pjv_has_text(const char *s)
@@ -49,18 +50,25 @@ static inline int pjv_key_compare(pjv_key a, pjv_key b)
 }
 
 bool pjv_utf8_valid(const char *s);
+bool pjv_utf8_valid_n(const char *s, size_t length);
 bool pjv_value_valid(const pjv_value *value);
 bool pjv_value_equal(const pjv_value *a, const pjv_value *b);
 /* Check type and numeric constraints after validating the value representation. */
 bool pjv_param_value_matches(const pjv_param *param, const pjv_value *value);
 
 /* Tables own their dynamic strings and are sorted by key after construction. */
+static inline bool pjv_record_has_data(const pjv_record *row)
+{
+    return row->value.type != PJV_NONE || row->write_threshold != 0;
+}
+
 int pjv_record_compare(const void *a, const void *b);
 const pjv_record *pjv_table_find(const pjv_table *rows, pjv_key key);
 bool pjv_table_alloc(pjv_table *rows, size_t count);
 /* Append a copy into preallocated space; borrow the canonical key when known. */
-bool pjv_table_append(pjv_table *rows, pjv_key key, const pjv_param *param,
-                      pjv_value value, uint32_t write_threshold);
+bool pjv_table_append_n(pjv_table *rows, pjv_key key, const pjv_param *param,
+                        pjv_value value, uint32_t write_threshold,
+                        size_t group_size, size_t key_size, size_t string_size);
 /* Preserve strings still referenced by keep, if provided. */
 void pjv_table_release(pjv_table *drop, const pjv_table *keep);
 /* Unique, sorted edits and exact result size; unchanged records share storage. */

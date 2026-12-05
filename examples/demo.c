@@ -101,7 +101,8 @@ int main(int argc, char **argv)
     const size_t file_count = PJV_ARRAY_COUNT(files);
     char paths[PJV_ARRAY_COUNT(files)][1024];
     for (size_t i = 0; i < file_count; ++i) {
-        int length = snprintf(paths[i], sizeof(paths[i]), "%s/%s.json", argv[1], files[i].name);
+        int length = snprintf(paths[i], sizeof(paths[i]), "%s/%s.%s",
+                              argv[1], files[i].name, PJV_SNAPSHOT_EXTENSION);
         if (length < 0 || (size_t)length >= sizeof(paths[i])) {
             fputs("Directory path is too long\n", stderr);
             return EXIT_FAILURE;

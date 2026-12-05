@@ -36,14 +36,14 @@ static pjv_status posix_read_all(void *user, const char *path, char **out, size_
     return PJV_OK;
 }
 
-static void posix_release_read(void *user, char *json, size_t size)
+static void posix_release_read(void *user, char *data, size_t size)
 {
     (void)user;
     (void)size;
-    free(json);
+    free(data);
 }
 
-static pjv_status posix_replace_atomic(void *user, const char *path, const char *json, size_t size)
+static pjv_status posix_replace_atomic(void *user, const char *path, const char *data, size_t size)
 {
     const demo_posix_options *options = user;
     const char suffix[] = ".tmp.XXXXXX";
@@ -65,7 +65,7 @@ static pjv_status posix_replace_atomic(void *user, const char *path, const char 
     FILE *out = fdopen(fd, "wb");
     bool done = false;
     if (out) {
-        bool written = fwrite(json, 1, size, out) == size && fflush(out) == 0 && fsync(fd) == 0;
+        bool written = fwrite(data, 1, size, out) == size && fflush(out) == 0 && fsync(fd) == 0;
         done = fclose(out) == 0 && written && rename(temp, path) == 0;
     } else {
         close(fd);

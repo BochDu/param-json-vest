@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 
-set(root "${CMAKE_CURRENT_LIST_DIR}/..")
+set(vendored_dir "${CMAKE_CURRENT_LIST_DIR}/../../third_party/parson_pjv")
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef suffix)
 set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/parson-port-${suffix}")
 execute_process(
-    COMMAND "${CMAKE_COMMAND}" "-DPJV_PARSON_OUTPUT_DIR=${output_dir}" -P "${root}/tools/pjv_parson_port.cmake"
+    COMMAND "${CMAKE_COMMAND}" "-DPJV_PARSON_OUTPUT_DIR=${output_dir}" -P "${vendored_dir}/pjv_parson_port.cmake"
     RESULT_VARIABLE result
     OUTPUT_VARIABLE stdout
     ERROR_VARIABLE stderr
@@ -21,7 +21,7 @@ foreach(name IN ITEMS pjv_parson.c pjv_parson.h)
         continue()
     endif()
     file(READ "${output_dir}/${name}" generated)
-    file(READ "${root}/third_party/parson_pjv/${name}" vendored)
+    file(READ "${vendored_dir}/${name}" vendored)
     string(REPLACE "\r\n" "\n" generated "${generated}")
     string(REPLACE "\r\n" "\n" vendored "${vendored}")
     if(NOT generated STREQUAL vendored)

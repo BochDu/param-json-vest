@@ -1,6 +1,7 @@
 #include "pjv_schema.h"
 #include "test_check.h"
 
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,7 +40,8 @@ static const pjv_source sources[] = {
 };
 
 typedef struct {
-    char *json[2];
+    char *data[2];
+    size_t sizes[2];
     size_t reads[2];
     size_t attempts[2];
     size_t writes[2];
@@ -55,17 +57,23 @@ static size_t slot(const char *path)
     return !strcmp(path, FACTORY) ? 1u : 0u;
 }
 
-static void put(store *db, size_t i, const char *json)
+static void put_bytes(store *db, size_t i, const char *bytes, size_t size)
 {
     char *copy = NULL;
-    if (json) {
-        size_t n = strlen(json) + 1;
-        copy = malloc(n);
+    if (bytes) {
+        copy = malloc(size + 1);
         CHECK(copy);
-        memcpy(copy, json, n);
+        memcpy(copy, bytes, size);
+        copy[size] = '\0';
     }
-    free(db->json[i]);
-    db->json[i] = copy;
+    free(db->data[i]);
+    db->data[i] = copy;
+    db->sizes[i] = bytes ? size : 0;
+}
+
+static void put(store *db, size_t i, const char *json)
+{
+    put_bytes(db, i, json, json ? strlen(json) : 0);
 }
 
 static void dispose(store *db)
@@ -74,7 +82,7 @@ static void dispose(store *db)
     put(db, 1, NULL);
 }
 
-static pjv_status read_memory(void *user, const char *path, char **json, size_t *size)
+static pjv_status read_memory(void *user, const char *path, char **data, size_t *size)
 {
     store *db = user;
     size_t i = slot(path);
@@ -82,33 +90,32 @@ static pjv_status read_memory(void *user, const char *path, char **json, size_t 
     if (db->fail_read) {
         return PJV_STORAGE_ERROR;
     }
-    if (!db->json[i]) {
+    if (!db->data[i]) {
         return PJV_NOT_FOUND;
     }
-    *size = strlen(db->json[i]);
-    *json = malloc(*size + 1);
-    CHECK(*json);
-    memcpy(*json, db->json[i], *size + 1);
+    *size = db->sizes[i];
+    *data = malloc(*size + 1);
+    CHECK(*data);
+    memcpy(*data, db->data[i], *size + 1);
     return PJV_OK;
 }
 
-static void release_memory(void *user, char *json, size_t size)
+static void release_memory(void *user, char *data, size_t size)
 {
     (void)user;
     (void)size;
-    free(json);
+    free(data);
 }
 
-static pjv_status replace_memory(void *user, const char *path, const char *json, size_t size)
+static pjv_status replace_memory(void *user, const char *path, const char *data, size_t size)
 {
     store *db = user;
     size_t i = slot(path);
     ++db->attempts[i];
-    CHECK(size == strlen(json));
     if (db->fail_write) {
         return PJV_STORAGE_ERROR;
     }
-    put(db, i, json);
+    put_bytes(db, i, data, size);
     ++db->writes[i];
     return PJV_OK;
 }
@@ -289,6 +296,7 @@ static void test_revert_and_reset_threshold(void)
     dispose(&db);
 }
 
+#if !PJV_BINARY_SNAPSHOT
 static void test_default_replacement(void)
 {
     static const char old_snapshot[] =
@@ -309,7 +317,7 @@ static void test_default_replacement(void)
     EXPECT(pjv_get(ctx, (pjv_ref){ APP, DIAL }, &out), PJV_NO_VALUE);
     db.fail_write = true;
     EXPECT(pjv_sync_defaults(ctx, APP), PJV_STORAGE_ERROR);
-    CHECK(!strcmp(db.json[0], old_snapshot));
+    CHECK(!strcmp(db.data[0], old_snapshot));
     number_is(ctx, APP, VOLUME, 2);
     db.fail_write = false;
     EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
@@ -318,7 +326,7 @@ static void test_default_replacement(void)
     number_is(ctx, APP, DIAL, 0.2);
     EXPECT(pjv_get(ctx, (pjv_ref){ APP, removed }, &out), PJV_NOT_FOUND);
     string_is(ctx, APP, legacy, "retained");
-    CHECK(!strstr(db.json[0], "\"default\":\"old\""));
+    CHECK(!strstr(db.data[0], "\"default\":\"old\""));
     EXPECT(set_number(ctx, APP, VOLUME, "worker", 3), PJV_DENIED);
     EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
     CHECK(db.writes[0] == 1);
@@ -331,7 +339,7 @@ static void test_default_replacement(void)
     EXPECT(pjv_revert(ctx, APP, PJV_REVERT_LIST, restore, COUNT(restore)), PJV_OK);
     EXPECT(pjv_get(ctx, (pjv_ref){ APP, legacy }, &out), PJV_NOT_FOUND);
     number_is(ctx, APP, VOLUME, 5);
-    CHECK(db.writes[0] == 2 && !strstr(db.json[0], "\"threshold\""));
+    CHECK(db.writes[0] == 2 && !strstr(db.data[0], "\"threshold\""));
     pjv_close(ctx);
 
     put(&db, 0, "{\"format\":1,\"default_id\":\"app-defaults-a\","
@@ -367,7 +375,7 @@ static void test_reset_threshold_only_rows(void)
     number_is(ctx, APP, VOLUME, 2);
     EXPECT(pjv_reset_threshold(ctx, APP, threshold_only), PJV_OK);
     EXPECT(pjv_get(ctx, (pjv_ref){ APP, threshold_only }, &value), PJV_NOT_FOUND);
-    CHECK(db.writes[0] == 2 && !strstr(db.json[0], "\"threshold\""));
+    CHECK(db.writes[0] == 2 && !strstr(db.data[0], "\"threshold\""));
     pjv_close(ctx);
 
     ctx = open_config(&cfg);
@@ -379,6 +387,8 @@ static void test_reset_threshold_only_rows(void)
     pjv_close(ctx);
     dispose(&db);
 }
+
+#endif
 
 static void test_batch_writes(bool restricted)
 {
@@ -438,7 +448,7 @@ static void test_batch_writes(bool restricted)
     CHECK(!db.attempts[0] && db.auth_calls - calls == (restricted ? 3u : 0u));
     db.fail_write = true;
     EXPECT(pjv_write_batch(ctx, source, entries, COUNT(entries)), PJV_STORAGE_ERROR);
-    CHECK(!db.json[0]);
+    CHECK(!db.data[0]);
     number_is(ctx, APP, VOLUME, 5);
     number_is(ctx, APP, DIAL, 0.2);
     string_is(ctx, APP, TITLE, "built-in");
@@ -585,7 +595,9 @@ static void test_restricted_maintenance_and_recovery(void)
     ctx = open_config(&maintenance);
     const size_t writes = db.writes[1];
     EXPECT(pjv_reset_threshold(ctx, FACTORY, enabled.key), PJV_OK);
-    CHECK(db.writes[1] == writes + 1 && !strstr(db.json[1], "\"threshold\""));
+    CHECK(db.writes[1] == writes + 1);
+    EXPECT(pjv_reset_threshold(ctx, FACTORY, enabled.key), PJV_OK);
+    CHECK(db.writes[1] == writes + 1);
     EXPECT(pjv_revert(ctx, FACTORY, PJV_REVERT_ALL, NULL, 0), PJV_OK);
     CHECK(db.writes[1] == writes + 2 && db.auth_calls == 3);
     string_is(ctx, FACTORY, SERIAL, "unprovisioned");
@@ -604,6 +616,7 @@ static void test_restricted_maintenance_and_recovery(void)
     dispose(&db);
 }
 
+#if !PJV_BINARY_SNAPSHOT
 static void test_snapshot_numbers(void)
 {
     static const struct {
@@ -640,6 +653,8 @@ static void test_snapshot_numbers(void)
     dispose(&db);
 }
 
+#endif
+
 static void test_signed_zero_round_trip(void)
 {
     if (!signbit(-0.0)) {
@@ -647,27 +662,29 @@ static void test_signed_zero_round_trip(void)
     }
     store db = {0};
     pjv_param param = app_params[2];
-    param.default_value.as.number = 0.0;
+    param.default_value.as.number = -0.0;
     pjv_file_config file = files[0];
     file.params = &param;
     file.param_count = 1;
     pjv_config cfg = config_for(&db, 1);
     cfg.file_list.ptr = &file;
-    put(&db, 0, "{\"format\":1,\"default_id\":\"app-defaults-a\","
-                "\"groups\":{\"audio\":{\"dial\":{\"default\":-0}}}}");
     pjv *ctx = open_config(&cfg);
+    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
+    pjv_close(ctx);
+    param.default_value.as.number = 0.0;
+    ctx = open_config(&cfg);
     const pjv_ref dial = { APP, DIAL };
     double value;
     EXPECT(pjv_get_number(ctx, dial, &value), PJV_OK);
     CHECK(value == 0 && signbit(value));
     EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
-    CHECK(db.writes[0] == 1);
+    CHECK(db.writes[0] == 2);
     EXPECT(pjv_get_number(ctx, dial, &value), PJV_OK);
     CHECK(value == 0 && !signbit(value));
 
     EXPECT(set_number(ctx, APP, DIAL, "worker", 0.0), PJV_OK);
     EXPECT(set_number(ctx, APP, DIAL, "worker", -0.0), PJV_OK);
-    CHECK(db.writes[0] == 3);
+    CHECK(db.writes[0] == 4);
     EXPECT(pjv_get_number(ctx, dial, &value), PJV_OK);
     CHECK(value == 0 && signbit(value));
     pjv_close(ctx);
@@ -679,6 +696,7 @@ static void test_signed_zero_round_trip(void)
     dispose(&db);
 }
 
+#if !PJV_BINARY_SNAPSHOT
 static void test_invalid_snapshots_and_config(void)
 {
     static const char *const invalid[] = {
@@ -706,7 +724,7 @@ static void test_invalid_snapshots_and_config(void)
     for (size_t i = 0; i < COUNT(invalid); ++i) {
         put(&db, 0, invalid[i]);
         EXPECT(pjv_open(&cfg, &ctx), PJV_FORMAT_ERROR);
-        CHECK(!ctx && db.attempts[0] == 0 && !strcmp(db.json[0], invalid[i]));
+        CHECK(!ctx && db.attempts[0] == 0 && !strcmp(db.data[0], invalid[i]));
     }
     db.fail_read = true;
     EXPECT(pjv_open(&cfg, &ctx), PJV_STORAGE_ERROR);
@@ -719,8 +737,8 @@ static void test_invalid_snapshots_and_config(void)
     number_is(ctx, APP, VOLUME, 6);
     EXPECT(pjv_revert(ctx, APP, PJV_REVERT_ALL, NULL, 0), PJV_OK);
     number_is(ctx, APP, VOLUME, 2);
-    CHECK(strstr(db.json[0], "\"default_id\":\"v1\"") &&
-          !strstr(db.json[0], "\"threshold\"") && !strstr(db.json[0], "\"explicit\""));
+    CHECK(strstr(db.data[0], "\"default_id\":\"v1\"") &&
+          !strstr(db.data[0], "\"threshold\"") && !strstr(db.data[0], "\"explicit\""));
     pjv_close(ctx);
 
     ctx = open_config(&cfg);
@@ -751,6 +769,8 @@ static void test_invalid_snapshots_and_config(void)
     EXPECT(pjv_open(&cfg, &ctx), PJV_INVALID_ARGUMENT);
     CHECK(!ctx && db.reads[0] == reads);
 }
+
+#endif
 
 static void test_business_api(void)
 {
@@ -950,6 +970,7 @@ static void test_integer_constraint_batch(void)
     dispose(&db);
 }
 
+#if !PJV_BINARY_SNAPSHOT
 static void test_integer_constraint_snapshots(void)
 {
     static const char *const invalid[] = {
@@ -967,7 +988,7 @@ static void test_integer_constraint_snapshots(void)
         put(&db, 0, json);
         pjv *ctx;
         EXPECT(pjv_open(&cfg, &ctx), PJV_FORMAT_ERROR);
-        CHECK(!ctx && !db.attempts[0] && !strcmp(db.json[0], json));
+        CHECK(!ctx && !db.attempts[0] && !strcmp(db.data[0], json));
     }
 
     put(&db, 0, "{\"format\":1,\"default_id\":\"old\",\"groups\":{\"audio\":{"
@@ -1047,11 +1068,243 @@ static void test_typed_reads_saved_values(void)
     dispose(&db);
 }
 
+#endif
+
+static void test_snapshot_layers(void)
+{
+    store db = {0};
+    pjv_param params[] = {
+        PJV_PARAM_NUMBER(g, a, 1, PJV_NO_BOUNDS),
+        PJV_PARAM_NUMBER(g, b, 2, PJV_NO_BOUNDS),
+        PJV_PARAM_STRING(next, label, "")
+    };
+    const pjv_key a = params[0].key, b = params[1].key, label = params[2].key;
+    pjv_file_config file = files[0];
+    file.params = params;
+    file.param_count = COUNT(params);
+    pjv_config cfg = config_for(&db, 1);
+    cfg.file_list.ptr = &file;
+    pjv *ctx = open_config(&cfg);
+    EXPECT(set_number(ctx, APP, a, "admin", 99), PJV_OK);
+    pjv_close(ctx);
+
+    params[1].default_value.as.number = 20;
+    params[2].default_value.as.string = "new";
+    ctx = open_config(&cfg);
+    number_is(ctx, APP, a, 99);
+    number_is(ctx, APP, b, 2);
+    string_is(ctx, APP, label, "");
+    CHECK(db.writes[0] == 1);
+    EXPECT(set_number(ctx, APP, a, "worker", 5), PJV_DENIED);
+    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
+    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
+    CHECK(db.writes[0] == 2);
+    number_is(ctx, APP, a, 99);
+    number_is(ctx, APP, b, 20);
+    string_is(ctx, APP, label, "new");
+    EXPECT(set_number(ctx, APP, b, "worker", 21), PJV_OK);
+    EXPECT(set_string(ctx, APP, label, "worker", ""), PJV_OK);
+    pjv_close(ctx);
+
+    ctx = open_config(&cfg);
+    number_is(ctx, APP, b, 21);
+    string_is(ctx, APP, label, "");
+    EXPECT(set_number(ctx, APP, a, "worker", 5), PJV_DENIED);
+    EXPECT(pjv_revert(ctx, APP, PJV_REVERT_ALL, NULL, 0), PJV_OK);
+    pjv_close(ctx);
+    ctx = open_config(&cfg);
+    number_is(ctx, APP, a, 1);
+    number_is(ctx, APP, b, 20);
+    string_is(ctx, APP, label, "new");
+    pjv_close(ctx);
+    dispose(&db);
+}
+
+static void test_snapshot_integer_schema_change(void)
+{
+    for (unsigned explicit = 0; explicit < 2; ++explicit) {
+        store db = {0};
+        pjv_param param = app_params[0];
+        param.default_value.as.number = explicit ? 5 : 2.5;
+        pjv_file_config file = files[0];
+        file.params = &param;
+        file.param_count = 1;
+        pjv_config cfg = config_for(&db, 1);
+        cfg.file_list.ptr = &file;
+        pjv *ctx = open_config(&cfg);
+        if (explicit) {
+            EXPECT(set_number(ctx, APP, VOLUME, "worker", 2.5), PJV_OK);
+        } else {
+            EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
+        }
+        pjv_close(ctx);
+        const size_t size = db.sizes[0];
+        char *snapshot = malloc(size);
+        CHECK(snapshot);
+        memcpy(snapshot, db.data[0], size);
+        param.default_value.as.number = 5;
+        param.integer_only = true;
+        EXPECT(pjv_open(&cfg, &ctx), PJV_FORMAT_ERROR);
+        CHECK(!ctx && db.attempts[0] == 1 && db.sizes[0] == size &&
+              !memcmp(db.data[0], snapshot, size));
+        free(snapshot);
+        dispose(&db);
+    }
+}
+
+#if PJV_BINARY_SNAPSHOT
+static void test_binary_snapshot_round_trip(void)
+{
+    store db = {0};
+    pjv_config cfg = config_for(&db, 1);
+    pjv *ctx = open_config(&cfg);
+    CHECK(db.reads[0] == 1 && !db.writes[0]);
+    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
+    CHECK(db.writes[0] == 1 && db.sizes[0] > 20);
+    CHECK(!memcmp(db.data[0], "PJVB", 4));
+    pjv_close(ctx);
+
+    ctx = open_config(&cfg);
+    number_is(ctx, APP, VOLUME, 5);
+    string_is(ctx, APP, TITLE, "built-in");
+    EXPECT(set_number(ctx, APP, VOLUME, "worker", 7), PJV_OK);
+    EXPECT(set_string(ctx, APP, TITLE, "worker", "saved text"), PJV_OK);
+    EXPECT(set_number(ctx, APP, DIAL, "worker", -0.0), PJV_OK);
+    pjv_close(ctx);
+
+    ctx = open_config(&cfg);
+    number_is(ctx, APP, VOLUME, 7);
+    string_is(ctx, APP, TITLE, "saved text");
+    double dial = 0;
+    EXPECT(pjv_get_number(ctx, (pjv_ref){ APP, DIAL }, &dial), PJV_OK);
+    CHECK(dial == 0 && signbit(dial));
+    EXPECT(pjv_revert(ctx, APP, PJV_REVERT_ALL, NULL, 0), PJV_OK);
+    number_is(ctx, APP, VOLUME, 5);
+    pjv_close(ctx);
+    dispose(&db);
+}
+
+static void test_binary_snapshot_rejects_corruption(void)
+{
+    store db = {0};
+    pjv_config cfg = config_for(&db, 1);
+    pjv *ctx = open_config(&cfg);
+    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
+    pjv_close(ctx);
+    const size_t size = db.sizes[0];
+    char *good = malloc(size);
+    CHECK(good);
+    memcpy(good, db.data[0], size);
+
+    char text[] = "not-a-snapshot";
+    put_bytes(&db, 0, text, strlen(text));
+    pjv *rejected = NULL;
+    EXPECT(pjv_open(&cfg, &rejected), PJV_FORMAT_ERROR);
+    CHECK(!rejected);
+
+    good[0] = 'X';
+    put_bytes(&db, 0, good, size);
+    rejected = NULL;
+    EXPECT(pjv_open(&cfg, &rejected), PJV_FORMAT_ERROR);
+    CHECK(!rejected);
+    good[0] = 'P';
+
+    good[size - 1] ^= 1;
+    put_bytes(&db, 0, good, size);
+    rejected = NULL;
+    EXPECT(pjv_open(&cfg, &rejected), PJV_FORMAT_ERROR);
+    CHECK(!rejected);
+    good[size - 1] ^= 1;
+
+    put_bytes(&db, 0, good, size - 1);
+    rejected = NULL;
+    EXPECT(pjv_open(&cfg, &rejected), PJV_FORMAT_ERROR);
+    CHECK(!rejected);
+
+    free(good);
+    dispose(&db);
+}
+
+#if SIZE_MAX > UINT16_MAX
+static void test_binary_limits(void)
+{
+    store db = {0};
+    pjv_config cfg = config_for(&db, 1);
+    const size_t limit = UINT16_MAX;
+    char *text = malloc(limit + 2);
+    CHECK(text);
+    memset(text, 'x', limit + 1);
+    text[limit] = '\0';
+    pjv *ctx = open_config(&cfg);
+    EXPECT(set_string(ctx, APP, TITLE, "worker", text), PJV_OK);
+    pjv_close(ctx);
+    ctx = open_config(&cfg);
+    string_is(ctx, APP, TITLE, text);
+    text[limit] = 'x';
+    text[limit + 1] = '\0';
+    EXPECT(set_string(ctx, APP, TITLE, "worker", text), PJV_FORMAT_ERROR);
+    CHECK(db.attempts[0] == 1);
+    text[limit] = '\0';
+    string_is(ctx, APP, TITLE, text);
+    pjv_close(ctx);
+    free(text);
+    dispose(&db);
+
+    db = (store){0};
+    const size_t count = limit + 1;
+    pjv_param *params = malloc(count * sizeof(*params));
+    char (*keys)[6] = malloc(count * sizeof(*keys));
+    CHECK(params && keys);
+    for (uint32_t i = 0; i < count; ++i) {
+        CHECK(snprintf(keys[i], sizeof(keys[i]), "%05" PRIu32, i) == 5);
+        params[i] = (pjv_param){ .key = { "g", keys[i] }, .type = PJV_BOOL,
+                                 .default_value = pjv_value_bool(true) };
+    }
+    pjv_file_config file = files[0];
+    file.params = params;
+    file.param_count = limit;
+    cfg.file_list.ptr = &file;
+    ctx = open_config(&cfg);
+    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
+    pjv_close(ctx);
+    ctx = open_config(&cfg);
+    bool flag = false;
+    EXPECT(pjv_get_bool(ctx, (pjv_ref){ APP, params[limit - 1].key }, &flag), PJV_OK);
+    CHECK(flag);
+    pjv_close(ctx);
+    file.param_count = count;
+    ctx = open_config(&cfg);
+    EXPECT(pjv_sync_defaults(ctx, APP), PJV_FORMAT_ERROR);
+    CHECK(db.attempts[0] == 1);
+    EXPECT(pjv_get_bool(ctx, (pjv_ref){ APP, params[limit].key }, &flag), PJV_NO_VALUE);
+    pjv_close(ctx);
+    dispose(&db);
+    free(keys);
+    free(params);
+}
+#endif
+
+static void test_binary_cases(void)
+{
+    CHECK(!strcmp(PJV_SNAPSHOT_EXTENSION, "bin"));
+    test_binary_snapshot_round_trip();
+    test_binary_snapshot_rejects_corruption();
+#if SIZE_MAX > UINT16_MAX
+    test_binary_limits();
+#endif
+}
+#endif
+
 static void test_api_cases(void)
 {
+#if !PJV_BINARY_SNAPSHOT
+    CHECK(!strcmp(PJV_SNAPSHOT_EXTENSION, "json"));
+#endif
     test_business_api();
+#if !PJV_BINARY_SNAPSHOT
     test_typed_reads_saved_values();
     test_source_levels();
+#endif
     test_read_write_rules();
 }
 
@@ -1065,7 +1318,9 @@ static void test_validation_cases(void)
 static void test_update_cases(void)
 {
     test_revert_and_reset_threshold();
+#if !PJV_BINARY_SNAPSHOT
     test_reset_threshold_only_rows();
+#endif
     test_batch_writes(false);
     test_batch_writes(true);
     test_large_batch();
@@ -1074,11 +1329,15 @@ static void test_update_cases(void)
 
 static void test_snapshot_cases(void)
 {
+    test_snapshot_layers();
+    test_snapshot_integer_schema_change();
+    test_signed_zero_round_trip();
+#if !PJV_BINARY_SNAPSHOT
     test_default_replacement();
     test_integer_constraint_snapshots();
     test_snapshot_numbers();
-    test_signed_zero_round_trip();
     test_invalid_snapshots_and_config();
+#endif
 }
 
 int main(int argc, char **argv)
@@ -1087,7 +1346,10 @@ int main(int argc, char **argv)
         { "api", test_api_cases },
         { "validation", test_validation_cases },
         { "updates", test_update_cases },
-        { "snapshots", test_snapshot_cases }
+        { "snapshots", test_snapshot_cases },
+#if PJV_BINARY_SNAPSHOT
+        { "binary", test_binary_cases },
+#endif
     };
     for (size_t i = 0; i < COUNT(groups); ++i) {
         if (argc == 1) {
@@ -1098,7 +1360,11 @@ int main(int argc, char **argv)
         }
     }
     if (argc != 1) {
+#if PJV_BINARY_SNAPSHOT
+        fprintf(stderr, "Usage: %s [api|validation|updates|snapshots|binary]\n", argv[0]);
+#else
         fprintf(stderr, "Usage: %s [api|validation|updates|snapshots]\n", argv[0]);
+#endif
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;

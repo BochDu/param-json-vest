@@ -5,6 +5,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Snapshot format. Define PJV_BINARY_SNAPSHOT=1 for a compact, versioned
+   binary snapshot; the default is JSON text. PJV_SNAPSHOT_EXTENSION provides
+   the matching filename suffix; it does not change storage paths. */
+#ifndef PJV_BINARY_SNAPSHOT
+#define PJV_BINARY_SNAPSHOT 0
+#endif
+#if PJV_BINARY_SNAPSHOT
+#define PJV_SNAPSHOT_EXTENSION "bin"
+#else
+#define PJV_SNAPSHOT_EXTENSION "json"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -89,16 +101,18 @@ typedef struct {
 
 typedef struct {
     void *user;
-    /* On PJV_OK, return *size bytes followed by a NUL. The library only reads
-       the buffer. On failure the backend keeps ownership; PJV_NOT_FOUND means missing. */
-    pjv_status (*read_all)(void *user, const char *path, char **json, size_t *size);
-    /* Required. Borrow size bytes (excluding the NUL) only during the call.
-       On failure the previous data must be intact. */
-    pjv_status (*replace_atomic)(void *user, const char *path, const char *json, size_t size);
+    /* On PJV_OK, return *size bytes of the snapshot. JSON snapshots are
+       followed by a NUL; binary snapshots are opaque and may contain NUL.
+       The library only reads the buffer. On failure the backend keeps
+       ownership; PJV_NOT_FOUND means missing. */
+    pjv_status (*read_all)(void *user, const char *path, char **data, size_t *size);
+    /* Required. Borrow size bytes (including embedded NULs in binary mode)
+       only during the call. On failure the previous data must be intact. */
+    pjv_status (*replace_atomic)(void *user, const char *path, const char *data, size_t size);
     /* Called once with the read buffer and size after each PJV_OK read, even on
        decode failure. If omitted, buffers must be compatible with standard free().
        Required in PJV_REQUIRE_RELEASE_READ builds. */
-    void (*release_read)(void *user, char *json, size_t size);
+    void (*release_read)(void *user, char *data, size_t size);
 } pjv_storage;
 
 /* Application authorization for writing to a restricted file. Return true

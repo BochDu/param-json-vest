@@ -3,74 +3,53 @@ project(param_json_vest VERSION 0.1.0 LANGUAGES C)
 
 set(CMAKE_C_EXTENSIONS OFF)
 
-option(PJV_FETCH_PARSON "Use upstream Parson, fetching it if no Parson target exists" OFF)
-if(NOT DEFINED PJV_PARSON_TARGET)
-    set(PJV_PARSON_TARGET "" CACHE STRING "Existing Parson CMake target to use instead of the private copy")
+set(pjv_standalone OFF)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(pjv_standalone ON)
 endif()
-
-set(pjv_parson_target "${PJV_PARSON_TARGET}")
-if(PJV_FETCH_PARSON AND pjv_parson_target STREQUAL "")
-    if(NOT TARGET parson::parson AND NOT TARGET parson)
-        include(FetchContent)
-        FetchContent_Declare(parson
-            GIT_REPOSITORY https://github.com/kgabis/parson.git
-            GIT_TAG ec53fb6528b45811df9db0db22cab96a94a96a11
-        )
-        FetchContent_MakeAvailable(parson)
-    endif()
-    if(TARGET parson::parson)
-        set(pjv_parson_target parson::parson)
-    else()
-        set(pjv_parson_target parson)
-    endif()
+option(PJV_BUILD_TESTS "Build the parameter library tests" ${pjv_standalone})
+option(PJV_BUILD_EXAMPLE "Build the POSIX example with compiled-in defaults" OFF)
+option(PJV_BUILD_BENCHMARKS "Build the parameter library benchmarks" OFF)
+option(PJV_BUILD_CONVERTER "Build the host JSON/BIN snapshot converter" OFF)
+option(PJV_BINARY_SNAPSHOT "Store snapshots in a compact binary format instead of JSON" OFF)
+option(PJV_REQUIRE_RELEASE_READ "Require a release_read callback instead of falling back to free" OFF)
+set(PJV_ALLOCATOR_HEADER "${PJV_ALLOCATOR_HEADER}" CACHE FILEPATH "Optional header defining PJV_MALLOC and PJV_FREE")
+if(MSVC)
+    set(pjv_default_math_library "")
+else()
+    set(pjv_default_math_library m)
 endif()
+if(DEFINED PJV_MATH_LIBRARY)
+    set(pjv_default_math_library "${PJV_MATH_LIBRARY}")
+endif()
+set(PJV_MATH_LIBRARY "${pjv_default_math_library}" CACHE STRING "Math library to link; empty if provided by the C runtime")
 
 set(pjv_source_dir "${CMAKE_CURRENT_SOURCE_DIR}")
+set(pjv_internal_dir "${pjv_source_dir}/internal")
+set(pjv_parson_dir "${pjv_source_dir}/third_party/parson_pjv")
+set(pjv_json_sources "${pjv_internal_dir}/pjv_codec_json.c" "${pjv_parson_dir}/pjv_parson.c")
+set(pjv_binary_sources "${pjv_internal_dir}/pjv_codec_bin.c")
 set(pjv_sources
     "${pjv_source_dir}/pjv.c"
-    "${pjv_source_dir}/internal/pjv_state.c"
-    "${pjv_source_dir}/internal/pjv_store.c"
+    "${pjv_internal_dir}/pjv_state.c"
+    "${pjv_internal_dir}/pjv_store.c"
 )
-if(pjv_parson_target STREQUAL "")
-    set(pjv_parson_dir "${pjv_source_dir}/third_party/parson_pjv")
-    list(APPEND pjv_sources "${pjv_parson_dir}/pjv_parson.c")
-elseif(NOT TARGET "${pjv_parson_target}")
-    message(FATAL_ERROR "Parson target '${pjv_parson_target}' does not exist. Define it before adding pjv.")
+if(PJV_BINARY_SNAPSHOT)
+    list(APPEND pjv_sources ${pjv_binary_sources})
+    set(pjv_snapshot_extension bin)
 else()
-    get_target_property(pjv_parson_source_dir "${pjv_parson_target}" SOURCE_DIR)
+    list(APPEND pjv_sources ${pjv_json_sources})
+    set(pjv_snapshot_extension json)
 endif()
-
-set(PJV_ALLOCATOR_HEADER "${PJV_ALLOCATOR_HEADER}" CACHE FILEPATH "Optional header defining PJV_MALLOC and PJV_FREE")
-option(PJV_REQUIRE_RELEASE_READ "Require a release_read callback instead of falling back to free" OFF)
-if(NOT DEFINED PJV_MATH_LIBRARY)
-    if(MSVC)
-        set(PJV_MATH_LIBRARY "")
-    else()
-        set(PJV_MATH_LIBRARY m)
-    endif()
-endif()
-set(PJV_MATH_LIBRARY "${PJV_MATH_LIBRARY}" CACHE STRING "Math library to link; empty if provided by the C runtime")
-
-function(pjv_link_external_parson target)
-    target_link_libraries(${target} PRIVATE "${pjv_parson_target}")
-    target_compile_definitions(${target} PRIVATE PJV_USE_EXTERNAL_PARSON=1)
-    # Upstream Parson 1.5.4 exports its include directory only on install.
-    if(EXISTS "${pjv_parson_source_dir}/parson.h")
-        target_include_directories(${target} PRIVATE "${pjv_parson_source_dir}")
-    endif()
-endfunction()
 
 function(pjv_add_library target)
     add_library(${target} STATIC ${pjv_sources})
     target_compile_features(${target} PUBLIC c_std_11)
-    target_include_directories(${target}
-        PUBLIC "${pjv_source_dir}"
-        PRIVATE "${pjv_source_dir}/internal"
-    )
-    if(pjv_parson_target STREQUAL "")
-        target_include_directories(${target} PRIVATE "${pjv_parson_dir}")
+    target_include_directories(${target} PUBLIC "${pjv_source_dir}" PRIVATE "${pjv_internal_dir}")
+    if(PJV_BINARY_SNAPSHOT)
+        target_compile_definitions(${target} PUBLIC PJV_BINARY_SNAPSHOT=1)
     else()
-        pjv_link_external_parson(${target})
+        target_include_directories(${target} PRIVATE "${pjv_parson_dir}")
     endif()
     if(NOT "${PJV_MATH_LIBRARY}" STREQUAL "")
         target_link_libraries(${target} PUBLIC ${PJV_MATH_LIBRARY})
@@ -94,23 +73,31 @@ if(PJV_REQUIRE_RELEASE_READ)
     target_compile_definitions(pjv PRIVATE PJV_REQUIRE_RELEASE_READ=1)
 endif()
 
-set(pjv_standalone OFF)
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    set(pjv_standalone ON)
-endif()
-option(PJV_BUILD_TESTS "Build the parameter library tests" ${pjv_standalone})
-option(PJV_BUILD_EXAMPLE "Build the POSIX example with compiled-in defaults" OFF)
-option(PJV_BUILD_BENCHMARKS "Build the parameter library benchmarks" OFF)
-
-if(PJV_BUILD_EXAMPLE)
-    if(NOT UNIX)
-        message(FATAL_ERROR "The example uses POSIX file operations; the core library does not.")
-    endif()
-    add_executable(pjv_demo
-        examples/demo.c
-        examples/storage/posix_storage.c
+if(PJV_BUILD_CONVERTER)
+    add_executable(pjv_convert
+        tools/pjv_convert.c
+        "${pjv_internal_dir}/pjv_state.c"
+        ${pjv_binary_sources}
+        ${pjv_json_sources}
     )
-    target_link_libraries(pjv_demo PRIVATE pjv::pjv)
+    target_compile_features(pjv_convert PRIVATE c_std_11)
+    target_include_directories(pjv_convert PRIVATE "${pjv_internal_dir}" "${pjv_parson_dir}")
+    if(NOT "${PJV_MATH_LIBRARY}" STREQUAL "")
+        target_link_libraries(pjv_convert PRIVATE ${PJV_MATH_LIBRARY})
+    endif()
+endif()
+
+if(PJV_BUILD_EXAMPLE AND NOT UNIX)
+    message(FATAL_ERROR "The example uses POSIX file operations; the core library does not.")
+endif()
+if(UNIX AND (PJV_BUILD_EXAMPLE OR PJV_BUILD_TESTS))
+    add_library(pjv_posix_storage STATIC examples/storage/posix_storage.c)
+    target_include_directories(pjv_posix_storage PUBLIC "${pjv_source_dir}/examples/storage")
+    target_link_libraries(pjv_posix_storage PUBLIC pjv::pjv)
+endif()
+if(PJV_BUILD_EXAMPLE)
+    add_executable(pjv_demo examples/demo.c)
+    target_link_libraries(pjv_demo PRIVATE pjv_posix_storage)
 endif()
 
 if(PJV_BUILD_TESTS)

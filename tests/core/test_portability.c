@@ -2,11 +2,14 @@
 #include "test_allocator.h"
 #include "test_check.h"
 
+#if !PJV_BINARY_SNAPSHOT
 #include <parson.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
 #define SNAPSHOT_PATH "flash:settings"
+#define RAM_CAPACITY 512
 
 typedef union {
     max_align_t alignment;
@@ -43,6 +46,7 @@ void pjv_test_free(void *ptr)
     free(block);
 }
 
+#if !PJV_BINARY_SNAPSHOT
 static size_t host_allocations;
 
 static void *host_alloc(size_t size)
@@ -60,11 +64,20 @@ static void host_free(void *ptr)
         free(ptr);
     }
 }
+#endif
+
+static void check_host_allocator_unused(void)
+{
+#if !PJV_BINARY_SNAPSHOT
+    CHECK(!host_allocations);
+#endif
+}
 
 typedef struct {
     const char *path;
-    char saved[512];
-    char scratch[512];
+    char saved[RAM_CAPACITY];
+    char scratch[RAM_CAPACITY + 1];
+    size_t saved_size;
     size_t reads;
     size_t successful_reads;
     size_t releases;
@@ -89,7 +102,19 @@ static ram_file *find_ram_file(ram_store *store, const char *path)
     return NULL;
 }
 
-static pjv_status read_ram(void *user, const char *path, char **json, size_t *size)
+static void set_ram_snapshot(ram_file *db, const void *data, size_t size)
+{
+    CHECK(size <= sizeof(db->saved));
+    memcpy(db->saved, data, size);
+    db->saved_size = size;
+}
+
+static void check_ram_snapshot(const ram_file *db, const void *data, size_t size)
+{
+    CHECK(db->saved_size == size && !memcmp(db->saved, data, size));
+}
+
+static pjv_status read_ram(void *user, const char *path, char **data, size_t *size)
 {
     ram_store *store = user;
     ram_file *db = find_ram_file(store, path);
@@ -98,24 +123,32 @@ static pjv_status read_ram(void *user, const char *path, char **json, size_t *si
     if (db->fail_read) {
         return PJV_STORAGE_ERROR;
     }
-    if (!db->saved[0]) {
+    if (!db->saved_size) {
         return PJV_NOT_FOUND;
     }
-    *size = strlen(db->saved);
-    memcpy(db->scratch, db->saved, *size + 1);
-    *json = db->scratch;
+    *size = db->saved_size;
+    memcpy(db->scratch, db->saved, *size);
+#if PJV_BINARY_SNAPSHOT
+    db->scratch[*size] = '!'; /* Binary reads do not promise a trailing NUL. */
+#else
+    db->scratch[*size] = '\0';
+#endif
+    *data = db->scratch;
     store->leased = db;
     ++db->successful_reads;
     return PJV_OK;
 }
 
-static void release_ram(void *user, char *json, size_t size)
+static void release_ram(void *user, char *data, size_t size)
 {
     ram_store *store = user;
     ram_file *db = store->leased;
-    CHECK(db && json == db->scratch && size == strlen(db->saved));
-    CHECK(!memcmp(json, db->saved, size + 1));
-    memset(json, 0, size + 1);
+    CHECK(db && data == db->scratch);
+    check_ram_snapshot(db, data, size);
+#if !PJV_BINARY_SNAPSHOT
+    CHECK(data[size] == '\0');
+#endif
+    memset(data, 0, size + 1);
     store->leased = NULL;
     ++db->releases;
 }
@@ -128,31 +161,42 @@ static void check_read_buffers(const ram_store *store)
     }
 }
 
-static pjv_status replace_ram(void *user, const char *path, const char *json, size_t size)
+static pjv_status replace_ram(void *user, const char *path, const char *data, size_t size)
 {
     ram_store *store = user;
     ram_file *db = find_ram_file(store, path);
     CHECK(db && !store->leased);
-#if defined(PJV_USE_EXTERNAL_PARSON) && PJV_USE_EXTERNAL_PARSON
-    CHECK(host_allocations > 0);
-#else
-    CHECK(!host_allocations);
-#endif
+    check_host_allocator_unused();
     ++db->writes;
-    if (db->fail_write || size >= sizeof(db->saved)) {
+    if (db->fail_write || size > sizeof(db->saved)) {
         return PJV_STORAGE_ERROR;
     }
-    memcpy(db->saved, json, size);
-    db->saved[size] = '\0';
+    set_ram_snapshot(db, data, size);
     return PJV_OK;
 }
 
 static const char settings[] = "settings";
 static const pjv_key route = { "app", "route" };
 static const pjv_key enabled = { "app", "enabled" };
+static const char invalid_snapshot[] = "{}";
+#if PJV_BINARY_SNAPSHOT
+static const unsigned char saved_snapshot[] = {
+    'P', 'J', 'V', 'B', 1, 0, 0, 0, 1, 0, 0, 0, /* version, flags, reserved, format */
+    3, 0, 'o', 'l', 'd', 1, 0,                  /* default ID, group count */
+    3, 0, 'a', 'p', 'p', 2, 0,                  /* group name, row count */
+    8, 0, 'p', 'r', 'e', 'v', 'i', 'o', 'u', 's', 1, 3, /* string default */
+    11, 0, 'o', 'l', 'd', '/', 'd', 'e', 'f', 'a', 'u', 'l', 't',
+    5, 0, 'r', 'o', 'u', 't', 'e', 6, 3,       /* explicit string and threshold */
+    9, 0, 'o', 'l', 'd', '/', 'v', 'a', 'l', 'u', 'e', 5, 0, 0, 0,
+    0x4f, 0x4c, 0x77, 0xf3                     /* CRC32 */
+};
+static const size_t saved_snapshot_size = sizeof(saved_snapshot);
+#else
 static const char saved_snapshot[] = "{\"format\":1,\"default_id\":\"old\","
                                     "\"groups\":{\"app\":{\"route\":{\"explicit\":\"old/value\",\"threshold\":5},"
                                     "\"previous\":{\"default\":\"old/default\",\"threshold\":0E+4}}}}";
+static const size_t saved_snapshot_size = sizeof(saved_snapshot) - 1;
+#endif
 
 static void check_route(const pjv *ctx, const char *expected)
 {
@@ -169,7 +213,8 @@ static pjv *open_with_allocation_failures(const pjv_config *config, const ram_st
     const size_t attempts = allocation_attempts - start;
     check_read_buffers(store);
     pjv_close(ctx);
-    CHECK(!live_allocations && !host_allocations);
+    CHECK(!live_allocations);
+    check_host_allocator_unused();
 
     bool failed_after_last_read = false;
     for (size_t budget = 0; budget < attempts; ++budget) {
@@ -179,13 +224,14 @@ static pjv *open_with_allocation_failures(const pjv_config *config, const ram_st
         alloc_budget = SIZE_MAX;
         check_read_buffers(store);
         CHECK(status == PJV_NO_MEMORY || status == PJV_FORMAT_ERROR);
-        CHECK(!ctx && !live_allocations && !host_allocations);
+        CHECK(!ctx && !live_allocations);
+        check_host_allocator_unused();
         failed_after_last_read |= last->successful_reads != reads;
     }
     CHECK(failed_after_last_read);
     EXPECT(pjv_open(config, &ctx), PJV_OK);
     check_read_buffers(store);
-    CHECK(!host_allocations);
+    check_host_allocator_unused();
     return ctx;
 }
 
@@ -193,8 +239,9 @@ static void write_with_failures(pjv *ctx, ram_file *db, pjv_status (*write)(pjv 
                                 pjv_key watched, const char *expected)
 {
     size_t writes = db->writes, allocations = live_allocations;
+    size_t size = db->saved_size;
     char before[sizeof(db->saved)];
-    memcpy(before, db->saved, sizeof(before));
+    memcpy(before, db->saved, size);
     const pjv_ref ref = { settings, watched };
     const char *borrowed;
     CHECK(pjv_get_string(ctx, ref, &borrowed) == PJV_OK && !strcmp(borrowed, expected));
@@ -207,8 +254,9 @@ static void write_with_failures(pjv *ctx, ram_file *db, pjv_status (*write)(pjv 
 
     for (size_t budget = 0; ; ++budget) {
         const char *current;
-        CHECK(db->writes == writes + 1 && live_allocations == allocations && !host_allocations);
-        CHECK(!memcmp(db->saved, before, sizeof(before)));
+        CHECK(db->writes == writes + 1 && live_allocations == allocations);
+        check_host_allocator_unused();
+        check_ram_snapshot(db, before, size);
         CHECK(pjv_get_string(ctx, ref, &current) == PJV_OK && current == borrowed && !strcmp(current, expected));
         if (budget == attempts) {
             break;
@@ -218,7 +266,8 @@ static void write_with_failures(pjv *ctx, ram_file *db, pjv_status (*write)(pjv 
         alloc_budget = SIZE_MAX;
     }
     EXPECT(write(ctx), PJV_OK);
-    CHECK(db->writes == writes + 2 && !host_allocations);
+    CHECK(db->writes == writes + 2);
+    check_host_allocator_unused();
 }
 
 static bool authorize(void *user, const char *file, const char *source)
@@ -293,12 +342,12 @@ static void test_ram_storage(void)
     EXPECT(pjv_open(&config, &ctx), PJV_STORAGE_ERROR);
     CHECK(!ctx && db.reads == 2 && !db.releases);
     db.fail_read = false;
-    memcpy(db.saved, "{}", sizeof("{}"));
+    set_ram_snapshot(&db, invalid_snapshot, sizeof(invalid_snapshot) - 1);
     EXPECT(pjv_open(&config, &ctx), PJV_FORMAT_ERROR);
     CHECK(!ctx && db.reads == 3 && db.releases == 1 && !live_allocations);
     check_read_buffers(&store);
 
-    memcpy(db.saved, saved_snapshot, sizeof(saved_snapshot));
+    set_ram_snapshot(&db, saved_snapshot, saved_snapshot_size);
     ctx = open_with_allocation_failures(&config, &store);
     alloc_budget = 0;
     check_route(ctx, "old/value");
@@ -308,11 +357,12 @@ static void test_ram_storage(void)
     write_with_failures(ctx, &db, reset_route, route, "old/value");
     check_route(ctx, "old/value");
     write_with_failures(ctx, &db, set_route, route, "old/value");
-    CHECK(strstr(db.saved, "\"default_id\":\"old\""));
-#if defined(PJV_USE_EXTERNAL_PARSON) && PJV_USE_EXTERNAL_PARSON
-    CHECK(strstr(db.saved, "\"new/value\""));
-#else
-    CHECK(strstr(db.saved, "\"new\\/value\""));
+#if !PJV_BINARY_SNAPSHOT
+    char snapshot[sizeof(db.saved) + 1];
+    memcpy(snapshot, db.saved, db.saved_size);
+    snapshot[db.saved_size] = '\0';
+    CHECK(strstr(snapshot, "\"default_id\":\"old\""));
+    CHECK(strstr(snapshot, "\"new\\/value\""));
 #endif
 
     const pjv_key previous = { "app", "previous" };
@@ -353,45 +403,54 @@ static void test_partial_open_cleanup(void)
         { .path = SNAPSHOT_PATH, .name = settings, .default_id = "current", .params = &param, .param_count = 1 },
         { .path = second_path, .default_id = "current", .params = &param, .param_count = 1 }
     };
-    ram_file db[] = { { .path = SNAPSHOT_PATH }, { .path = second_path, .saved = "{}" } };
+    ram_file db[] = { { .path = SNAPSHOT_PATH }, { .path = second_path } };
     ram_store store = { .files = db, .count = sizeof(db) / sizeof(db[0]) };
     const pjv_config config = {
         .file_list = { .ptr = files, .count = sizeof(files) / sizeof(files[0]) },
         .storage = { .user = &store, .read_all = read_ram, .replace_atomic = replace_ram, .release_read = release_ram }
     };
-    memcpy(db[0].saved, saved_snapshot, sizeof(saved_snapshot));
+    set_ram_snapshot(&db[0], saved_snapshot, saved_snapshot_size);
+    set_ram_snapshot(&db[1], invalid_snapshot, sizeof(invalid_snapshot) - 1);
 
     pjv *ctx;
     EXPECT(pjv_open(&config, &ctx), PJV_FORMAT_ERROR);
-    CHECK(!ctx && !live_allocations && !host_allocations);
+    CHECK(!ctx && !live_allocations);
+    check_host_allocator_unused();
     CHECK(db[0].releases == 1 && db[1].releases == 1);
     check_read_buffers(&store);
 
     db[1].fail_read = true;
     EXPECT(pjv_open(&config, &ctx), PJV_STORAGE_ERROR);
-    CHECK(!ctx && !live_allocations && !host_allocations);
+    CHECK(!ctx && !live_allocations);
+    check_host_allocator_unused();
     CHECK(db[0].releases == 2 && db[1].reads == 2 && db[1].releases == 1);
     check_read_buffers(&store);
-    CHECK(!strcmp(db[0].saved, saved_snapshot) && !strcmp(db[1].saved, "{}"));
+    check_ram_snapshot(&db[0], saved_snapshot, saved_snapshot_size);
+    check_ram_snapshot(&db[1], invalid_snapshot, sizeof(invalid_snapshot) - 1);
 
     db[1].fail_read = false;
-    memcpy(db[1].saved, saved_snapshot, sizeof(saved_snapshot));
+    set_ram_snapshot(&db[1], saved_snapshot, saved_snapshot_size);
     ctx = open_with_allocation_failures(&config, &store);
     check_route(ctx, "old/value");
     const char *value;
     EXPECT(pjv_get_string(ctx, (pjv_ref){ second_path, route }, &value), PJV_OK);
     CHECK(!strcmp(value, "old/value"));
     pjv_close(ctx);
-    CHECK(!live_allocations && !host_allocations && !db[0].writes && !db[1].writes);
-    CHECK(!strcmp(db[0].saved, saved_snapshot) && !strcmp(db[1].saved, saved_snapshot));
+    CHECK(!live_allocations && !db[0].writes && !db[1].writes);
+    check_host_allocator_unused();
+    check_ram_snapshot(&db[0], saved_snapshot, saved_snapshot_size);
+    check_ram_snapshot(&db[1], saved_snapshot, saved_snapshot_size);
 }
 
 int main(void)
 {
+#if !PJV_BINARY_SNAPSHOT
     json_set_allocation_functions(host_alloc, host_free);
     json_set_escape_slashes(0);
+#endif
     test_ram_storage();
     test_partial_open_cleanup();
+#if !PJV_BINARY_SNAPSHOT
     CHECK(!host_allocations);
     JSON_Value *value = json_value_init_string("host/path");
     CHECK(value);
@@ -400,5 +459,6 @@ int main(void)
     json_free_serialized_string(json);
     json_value_free(value);
     CHECK(!host_allocations);
+#endif
     return EXIT_SUCCESS;
 }

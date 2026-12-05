@@ -49,7 +49,7 @@
 
    #define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(board)
    PJV_SCHEMA(
-       (.path = "board.json", .default_id = "board-v1"),
+       (.path = "board." PJV_SNAPSHOT_EXTENSION, .default_id = "board-v1"),
        PJV_ROW_BOOL(io, enabled, true)
        PJV_ROW_NUMBER(io, timeout_ms, 100, PJV_BOUNDS(1, 200))
    )

@@ -10,30 +10,30 @@ static const char file_name[] = "parameters";
 static const pjv_source source = PJV_SOURCE_INIT(benchmark, 5);
 
 typedef struct {
-    char *json;
+    char *data;
     size_t size, capacity, commits;
 } ram_store;
 
-static pjv_status read_ram(void *user, const char *path, char **json, size_t *size)
+static pjv_status read_ram(void *user, const char *path, char **data, size_t *size)
 {
     ram_store *store = user;
     (void)path;
     if (!store->size) {
         return PJV_NOT_FOUND;
     }
-    *json = store->json;
+    *data = store->data;
     *size = store->size;
     return PJV_OK;
 }
 
-static void release_ram(void *user, char *json, size_t size)
+static void release_ram(void *user, char *data, size_t size)
 {
     (void)user;
-    (void)json;
+    (void)data;
     (void)size;
 }
 
-static pjv_status replace_ram(void *user, const char *path, const char *json, size_t size)
+static pjv_status replace_ram(void *user, const char *path, const char *data, size_t size)
 {
     ram_store *store = user;
     (void)path;
@@ -41,15 +41,15 @@ static pjv_status replace_ram(void *user, const char *path, const char *json, si
         return PJV_STORAGE_ERROR;
     }
     if (size + 1 > store->capacity) {
-        char *buffer = realloc(store->json, size + 1);
+        char *buffer = realloc(store->data, size + 1);
         if (!buffer) {
             return PJV_STORAGE_ERROR;
         }
-        store->json = buffer;
+        store->data = buffer;
         store->capacity = size + 1;
     }
-    memcpy(store->json, json, size);
-    store->json[size] = '\0';
+    memcpy(store->data, data, size);
+    store->data[size] = '\0';
     store->size = size;
     ++store->commits;
     return PJV_OK;
@@ -282,7 +282,7 @@ static void run_scenario(const scenario *spec, bool smoke)
     benchmark(spec, &f, "open-overrides", OPEN_CLOSE, 0);
 
     pjv_close(f.ctx);
-    free(f.store.json);
+    free(f.store.data);
     free(f.updates[1]);
     free(f.updates[0]);
     free(f.queries);

@@ -17,17 +17,22 @@ static void on_commit(const char *path)
     ++commits;
 }
 
-static void check_snapshot(const pjv_storage *storage, const char *path, const char *expected)
+static void check_snapshot(const pjv_storage *storage, const char *path,
+                           const char *expected, size_t expected_size)
 {
-    char *json;
+    char *data;
     size_t size;
-    EXPECT(storage->read_all(storage->user, path, &json, &size), PJV_OK);
-    CHECK(json && size == strlen(expected));
-    CHECK(!memcmp(json, expected, size + 1));
-    storage->release_read(storage->user, json, size);
+    EXPECT(storage->read_all(storage->user, path, &data, &size), PJV_OK);
+    CHECK(data && size == expected_size);
+    CHECK(!memcmp(data, expected, size));
+#if !PJV_BINARY_SNAPSHOT
+    CHECK(data[size] == '\0');
+#endif
+    storage->release_read(storage->user, data, size);
 }
 
-static void expect_short_write(const pjv_storage *storage, const char *path, const char *snapshot)
+static void expect_short_write(const pjv_storage *storage, const char *path,
+                               const char *snapshot, size_t size)
 {
     struct rlimit original;
     CHECK(getrlimit(RLIMIT_FSIZE, &original) == 0);
@@ -37,7 +42,7 @@ static void expect_short_write(const pjv_storage *storage, const char *path, con
     CHECK(sigemptyset(&ignore.sa_mask) == 0);
     CHECK(sigaction(SIGXFSZ, &ignore, &previous) == 0);
     CHECK(setrlimit(RLIMIT_FSIZE, &limit) == 0);
-    const pjv_status status = storage->replace_atomic(storage->user, path, snapshot, strlen(snapshot));
+    const pjv_status status = storage->replace_atomic(storage->user, path, snapshot, size);
     CHECK(setrlimit(RLIMIT_FSIZE, &original) == 0);
     CHECK(sigaction(SIGXFSZ, &previous, NULL) == 0);
     EXPECT(status, PJV_STORAGE_ERROR);
@@ -47,28 +52,29 @@ int main(void)
 {
     char directory[] = "pjv-posix-XXXXXX";
     CHECK(mkdtemp(directory));
-    char path[sizeof(directory) + sizeof("/snapshot.json")];
-    const int length = snprintf(path, sizeof(path), "%s/snapshot.json", directory);
+    char path[sizeof(directory) + sizeof("/snapshot.") + sizeof(PJV_SNAPSHOT_EXTENSION)];
+    const int length = snprintf(path, sizeof(path), "%s/snapshot.%s",
+                                directory, PJV_SNAPSHOT_EXTENSION);
     CHECK(length > 0 && (size_t)length < sizeof(path));
     expected_path = path;
 
     demo_posix_options options = { .on_commit = on_commit };
     const pjv_storage storage = demo_posix_storage(&options);
-    char *json;
+    char *data;
     size_t size;
-    EXPECT(storage.read_all(storage.user, path, &json, &size), PJV_NOT_FOUND);
+    EXPECT(storage.read_all(storage.user, path, &data, &size), PJV_NOT_FOUND);
 
     const char first[] = "{\"version\":1}";
-    const char second[] = "{\"version\":2}";
+    const char second[] = { 'P', 'J', 'V', 'B', '\0', '\x01', '\x7f' };
     EXPECT(storage.replace_atomic(storage.user, path, first, sizeof(first) - 1), PJV_OK);
-    check_snapshot(&storage, path, first);
+    check_snapshot(&storage, path, first, sizeof(first) - 1);
     CHECK(commits == 1);
-    EXPECT(storage.replace_atomic(storage.user, path, second, sizeof(second) - 1), PJV_OK);
-    check_snapshot(&storage, path, second);
+    EXPECT(storage.replace_atomic(storage.user, path, second, sizeof(second)), PJV_OK);
+    check_snapshot(&storage, path, second, sizeof(second));
     CHECK(commits == 2);
 
-    expect_short_write(&storage, path, first);
-    check_snapshot(&storage, path, second);
+    expect_short_write(&storage, path, first, sizeof(first) - 1);
+    check_snapshot(&storage, path, second, sizeof(second));
     CHECK(commits == 2);
 
     CHECK(unlink(path) == 0);

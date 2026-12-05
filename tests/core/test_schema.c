@@ -21,8 +21,10 @@ int main(void)
     CHECK(named->param_count == 2 && unnamed->param_count == 2);
     check_ref(PJV_KEY(test_schema, control, enabled), "settings", "enabled");
     check_ref(PJV_KEY(test_schema, control, level), "settings", "level");
-    check_ref(PJV_SCHEMA_KEY(pjv_test_path_schema, control, level), "unnamed.json", "level");
-    check_ref(PJV_SCHEMA_KEY(pjv_test_path_schema, control, title), "unnamed.json", "title");
+    check_ref(PJV_SCHEMA_KEY(pjv_test_path_schema, control, level),
+              "unnamed." PJV_SNAPSHOT_EXTENSION, "level");
+    check_ref(PJV_SCHEMA_KEY(pjv_test_path_schema, control, title),
+              "unnamed." PJV_SNAPSHOT_EXTENSION, "title");
 #ifdef PJV_TEST_UNKNOWN_KEY
     (void)PJV_KEY(test_schema, control, no_such_schema_row);
 #endif

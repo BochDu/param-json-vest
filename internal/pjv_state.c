@@ -13,25 +13,33 @@ void *pjv_alloc_array(size_t count, size_t width)
     return count && width && count <= SIZE_MAX / width ? pjv_mem_alloc(count * width) : NULL;
 }
 
-char *pjv_copy_string(const char *s)
+char *pjv_copy_string_n(const char *s, size_t length)
 {
-    size_t size = strlen(s) + 1;
-    char *copy = pjv_mem_alloc(size);
+    if (length == SIZE_MAX) {
+        return NULL;
+    }
+    char *copy = pjv_mem_alloc(length + 1);
     if (copy) {
-        memcpy(copy, s, size);
+        memcpy(copy, s, length);
+        copy[length] = '\0';
     }
     return copy;
 }
 
+char *pjv_copy_string(const char *s)
+{
+    return pjv_copy_string_n(s, strlen(s));
+}
+
 /* Keys and values */
 
-bool pjv_utf8_valid(const char *text)
+bool pjv_utf8_valid_n(const char *text, size_t length)
 {
-    if (!text) {
+    if (!text || memchr(text, '\0', length)) {
         return false;
     }
     const unsigned char *p = (const unsigned char *)text;
-    size_t left = strlen(text);
+    size_t left = length;
     while (left) {
 #if CHAR_BIT == 8
         if (left >= sizeof(uint32_t)) {
@@ -67,6 +75,11 @@ bool pjv_utf8_valid(const char *text)
         left -= count;
     }
     return true;
+}
+
+bool pjv_utf8_valid(const char *text)
+{
+    return text && pjv_utf8_valid_n(text, strlen(text));
 }
 
 bool pjv_value_valid(const pjv_value *value)
@@ -124,11 +137,6 @@ int pjv_record_compare(const void *a, const void *b)
     return pjv_key_compare(((const pjv_record *)a)->key, ((const pjv_record *)b)->key);
 }
 
-static bool pjv_record_has_data(const pjv_record *row)
-{
-    return row->value.type != PJV_NONE || row->write_threshold;
-}
-
 static int compare_lookup_key(pjv_key key, pjv_key candidate, const char **matched_group)
 {
     if (candidate.group != *matched_group) {
@@ -167,31 +175,37 @@ bool pjv_table_alloc(pjv_table *rows, size_t count)
     return !count || rows->items;
 }
 
-bool pjv_table_append(pjv_table *rows, pjv_key key, const pjv_param *param,
-                      pjv_value value, uint32_t write_threshold)
+bool pjv_table_append_n(pjv_table *rows, pjv_key key, const pjv_param *param,
+                        pjv_value value, uint32_t write_threshold,
+                        size_t group_size, size_t key_size, size_t string_size)
 {
     pjv_record row = { .key = key, .value = value, .write_threshold = write_threshold };
     if (param) {
         row.key = param->key;
     } else {
-        size_t group_size = strlen(key.group) + 1, key_size = strlen(key.key) + 1;
-        if (group_size > SIZE_MAX - key_size) {
+        if (key_size > SIZE_MAX - 2 || group_size > SIZE_MAX - 2 - key_size) {
             return false;
         }
-        char *names = pjv_mem_alloc(group_size + key_size);
+        char *names = pjv_mem_alloc(group_size + key_size + 2);
         if (!names) {
             return false;
         }
+        char *name = names + group_size + 1;
         memcpy(names, key.group, group_size);
-        memcpy(names + group_size, key.key, key_size);
-        row.key = (pjv_key){ names, names + group_size };
+        names[group_size] = '\0';
+        memcpy(name, key.key, key_size);
+        name[key_size] = '\0';
+        row.key = (pjv_key){ names, name };
         row.owns_key = true;
     }
-    if (!own_value(&row.value)) {
-        if (row.owns_key) {
-            pjv_mem_free((void *)row.key.group);
+    if (value.type == PJV_STRING) {
+        row.value.as.string = pjv_copy_string_n(value.as.string, string_size);
+        if (!row.value.as.string) {
+            if (row.owns_key) {
+                pjv_mem_free((void *)row.key.group);
+            }
+            return false;
         }
-        return false;
     }
     rows->items[rows->count++] = row;
     return true;
