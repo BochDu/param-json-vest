@@ -1,5 +1,4 @@
 #include "pjv_codec.h"
-#include "pjv_mem.h"
 #include "pjv_parson.h"
 
 #include <locale.h>
@@ -26,51 +25,107 @@ static bool json_space(unsigned char c)
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
-static bool json_digit(unsigned char c)
+/* The parser has already validated the JSON number grammar. Removing the
+   coefficient's trailing zeros reduces the integer test to its decimal scale. */
+static bool decode_uint32(const char *first, const char *end, uint32_t *out)
 {
-    return c >= '0' && c <= '9';
-}
-
-static size_t json_skip_digits(const char *json, size_t i)
-{
-    while (json_digit((unsigned char)json[i])) {
-        ++i;
-    }
-    return i;
-}
-
-static size_t json_number_end(const char *json, size_t i, size_t *zero_exponent)
-{
-    i += json[i] == '-';
-    if (!json_digit((unsigned char)json[i])) {
-        return 0;
-    }
-    bool bare_zero = json[i] == '0';
-    i = bare_zero ? i + 1 : json_skip_digits(json, i + 1);
-    if (json[i] == '.') {
-        bare_zero = false;
-        size_t fraction = i + 1;
-        i = json_skip_digits(json, fraction);
-        if (i == fraction) {
-            return 0;
+    bool negative = *first == '-';
+    const char *p = first + negative;
+    const char *first_nonzero = NULL, *last_nonzero = NULL;
+    size_t fraction = 0, trailing = 0;
+    bool fractional = false;
+    for (; p != end && *p != 'e' && *p != 'E'; ++p) {
+        if (*p == '.') {
+            fractional = true;
+        } else {
+            fraction += fractional;
+            if (*p == '0') {
+                ++trailing;
+            } else {
+                if (!first_nonzero) {
+                    first_nonzero = p;
+                }
+                last_nonzero = p;
+                trailing = 0;
+            }
         }
     }
-    if (json[i] == 'e' || json[i] == 'E') {
-        size_t exponent = i++;
-        i += json[i] == '+' || json[i] == '-';
-        size_t digits = i;
-        i = json_skip_digits(json, digits);
-        if (i == digits) {
-            return 0;
-        }
-        if (bare_zero) {
-            *zero_exponent = exponent;
+    if (!first_nonzero) {
+        *out = 0;
+        return true;
+    }
+    if (negative) {
+        return false;
+    }
+    size_t exponent = 0;
+    bool negative_exponent = false;
+    if (p != end) {
+        ++p;
+        negative_exponent = *p == '-';
+        p += negative_exponent || *p == '+';
+        for (; p != end; ++p) {
+            unsigned digit = (unsigned)(*p - '0');
+            if (exponent > (SIZE_MAX - digit) / 10) {
+                return false;
+            }
+            exponent = exponent * 10 + digit;
         }
     }
-    return json_space((unsigned char)json[i]) || json[i] == ',' || json[i] == '}' ? i : 0;
+    size_t zeros;
+    if (fraction > trailing) {
+        size_t deficit = fraction - trailing;
+        if (negative_exponent || exponent < deficit) {
+            return false;
+        }
+        zeros = exponent - deficit;
+    } else {
+        size_t extra = trailing - fraction;
+        if (negative_exponent) {
+            if (exponent > extra) {
+                return false;
+            }
+            zeros = extra - exponent;
+        } else {
+            if (extra > 9 || exponent > 9 - extra) {
+                return false;
+            }
+            zeros = extra + exponent;
+        }
+    }
+    if (zeros > 9) {
+        return false;
+    }
+    uint32_t value = 0;
+    for (p = first_nonzero; p <= last_nonzero; ++p) {
+        if (*p != '.') {
+            unsigned digit = (unsigned)(*p - '0');
+            if (value > (UINT32_MAX - digit) / 10) {
+                return false;
+            }
+            value = value * 10 + digit;
+        }
+    }
+    for (; zeros; --zeros) {
+        if (value > UINT32_MAX / 10) {
+            return false;
+        }
+        value *= 10;
+    }
+    *out = value;
+    return true;
 }
 
-static pjv_status snapshot_frame(const char *json, size_t size, char **normalized)
+static pjv_parson_number_kind json_read_uint32(size_t depth, const char *key,
+                                              const char *first, const char *end, uint32_t *out)
+{
+    if (key && ((depth == 1 && !strcmp(key, "format")) ||
+                (depth == 4 && !strcmp(key, "threshold")))) {
+        return decode_uint32(first, end, out) ? PJVParsonUInt32 : PJVParsonInvalidNumber;
+    }
+    return PJVParsonDouble;
+}
+
+static pjv_status snapshot_frame(const char *json, size_t size)
 {
     if (!json || !size || size == SIZE_MAX || json[size]) {
         return PJV_FORMAT_ERROR;
@@ -96,7 +151,7 @@ static pjv_status snapshot_frame(const char *json, size_t size, char **normalize
         if (json_space(c)) {
             continue;
         }
-        if ((!depth && (seen || c != '{')) || c < 0x20 || c == '[' || c == ']') {
+        if ((!depth && (seen || c != '{')) || c < 0x20 || c >= 0x80 || c == '[' || c == ']') {
             return PJV_FORMAT_ERROR;
         }
         if (c == '{') {
@@ -111,25 +166,6 @@ static pjv_status snapshot_frame(const char *json, size_t size, char **normalize
             --depth;
         } else if (c == '"') {
             quoted = true;
-        } else if (c == '-' || json_digit(c)) {
-            size_t exponent = 0;
-            size_t end = json_number_end(json, i, &exponent);
-            if (!end) {
-                return PJV_FORMAT_ERROR;
-            }
-            if (exponent) {
-                /* Parson rejects an exponent on a bare zero. */
-                if (!*normalized) {
-                    *normalized = pjv_mem_alloc(size + 1);
-                    if (!*normalized) {
-                        return PJV_NO_MEMORY;
-                    }
-                    memcpy(*normalized, json, size + 1);
-                }
-                memset(*normalized + exponent, ' ', end - exponent);
-            }
-            i = end - 1;
-            c = (unsigned char)json[i];
         }
         previous = (char)c;
     }
@@ -171,13 +207,7 @@ static bool decode_threshold(const JSON_Value *json, uint32_t *out)
         *out = 0;
         return true;
     }
-    double number = json_value_get_number(json);
-    if (json_value_get_type(json) != JSONNumber ||
-        !(number >= 0 && number <= UINT32_MAX) || (uint32_t)number != number) {
-        return false;
-    }
-    *out = (uint32_t)number;
-    return true;
+    return pjv_parson_value_get_uint32(json, out);
 }
 
 static bool append_json_record(pjv_table *rows, pjv_key key, const pjv_param *param,
@@ -260,8 +290,10 @@ static pjv_status decode_snapshot(pjv_file_state *file, const JSON_Value *root)
     const JSON_Object *obj = json_value_get_object(root);
     const JSON_Object *groups = json_object_get_object(obj, "groups");
     pjv_value id;
+    uint32_t format;
     if (!groups || json_object_get_count(obj) != 3 ||
-        json_object_get_number(obj, "format") != FILE_FORMAT ||
+        !pjv_parson_value_get_uint32(json_object_get_value(obj, "format"), &format) ||
+        format != FILE_FORMAT ||
         !decode_value(json_object_get_value(obj, "default_id"), &id, true) ||
         id.type != PJV_STRING || !pjv_has_text(id.as.string)) {
         return PJV_FORMAT_ERROR;
@@ -299,14 +331,17 @@ pjv_status pjv_json_decode(pjv_file_state *file, const char *json, size_t size)
     if (!json_numeric_locale()) {
         return PJV_FORMAT_ERROR;
     }
-    char *normalized = NULL;
-    pjv_status status = snapshot_frame(json, size, &normalized);
-    if (status == PJV_OK) {
-        JSON_Value *root = json_parse_string(normalized ? normalized : json);
-        status = root ? decode_snapshot(file, root) : PJV_FORMAT_ERROR;
-        json_value_free(root);
+    pjv_status status = snapshot_frame(json, size);
+    if (status != PJV_OK) {
+        return status;
     }
-    pjv_mem_free(normalized);
+    int out_of_memory;
+    JSON_Value *root = pjv_parson_parse_string_ex(json, json_read_uint32, &out_of_memory);
+    if (!root) {
+        return out_of_memory ? PJV_NO_MEMORY : PJV_FORMAT_ERROR;
+    }
+    status = decode_snapshot(file, root);
+    json_value_free(root);
     return status;
 }
 
@@ -355,7 +390,7 @@ static bool encode_row(JSON_Object *groups, group_cursor *group, pjv_key key,
     }
     return entry && encode_value(entry, is_default ? "default" : "explicit", value) == JSONSuccess &&
            (!write_threshold ||
-            json_object_set_number(entry, "threshold", write_threshold) == JSONSuccess);
+            pjv_parson_object_set_uint32(entry, "threshold", write_threshold) == JSONSuccess);
 }
 
 static bool encode_rows(JSON_Object *groups, const pjv_file_state *file, const pjv_table *overrides,
@@ -398,7 +433,7 @@ pjv_status pjv_json_encode(const pjv_file_state *file, const pjv_table *override
     JSON_Value *root = json_value_init_object();
     JSON_Object *obj = json_value_get_object(root);
     char *text = NULL;
-    if (obj && json_object_set_number(obj, "format", FILE_FORMAT) == JSONSuccess &&
+    if (obj && pjv_parson_object_set_uint32(obj, "format", FILE_FORMAT) == JSONSuccess &&
         json_object_set_string(obj, "default_id", id) == JSONSuccess) {
         JSON_Object *groups = create_object(obj, "groups");
         if (groups && encode_rows(groups, file, overrides, builtin_defaults)) {

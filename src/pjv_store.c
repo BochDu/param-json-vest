@@ -69,10 +69,10 @@ static pjv_status commit_overrides(const pjv_storage *storage, pjv_file_state *f
 }
 
 pjv_status pjv_store_apply(const pjv_storage *storage, pjv_file_state *file,
-                          const pjv_record *edits, size_t count, size_t length)
+                          const pjv_record *edits, size_t count)
 {
     pjv_table next = {0};
-    pjv_status status = pjv_table_stage(&file->overrides, edits, count, length, &next);
+    pjv_status status = pjv_table_stage(&file->overrides, edits, count, &next);
     return status == PJV_OK ? commit_overrides(storage, file, &next) : status;
 }
 

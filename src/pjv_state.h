@@ -1,7 +1,7 @@
 #ifndef PJV_STATE_H
 #define PJV_STATE_H
 
-#include "../pjv.h"
+#include "pjv.h"
 
 #include <string.h>
 
@@ -71,9 +71,9 @@ bool pjv_table_append_n(pjv_table *rows, pjv_key key, const pjv_param *param,
                         size_t group_size, size_t key_size, size_t string_size);
 /* Preserve strings still referenced by keep, if provided. */
 void pjv_table_release(pjv_table *drop, const pjv_table *keep);
-/* Unique, sorted edits and exact result size; unchanged records share storage. */
+/* Apply unique, sorted edits into an empty table; unchanged records share storage. */
 pjv_status pjv_table_stage(const pjv_table *old, const pjv_record *edits,
-                          size_t count, size_t length, pjv_table *next);
+                          size_t count, pjv_table *next);
 /* Stage retained records for a validated selection; unchanged selections need no table. */
 pjv_status pjv_table_stage_revert(const pjv_table *old, pjv_revert_mode mode,
                                   const pjv_key *keys, size_t count, pjv_table *next, bool *changed);

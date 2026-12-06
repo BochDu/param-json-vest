@@ -241,34 +241,69 @@ void pjv_table_release(pjv_table *drop, const pjv_table *keep)
     *drop = (pjv_table){0};
 }
 
-pjv_status pjv_table_stage(const pjv_table *old, const pjv_record *edits,
-                          size_t count, size_t length, pjv_table *next)
+typedef struct {
+    const pjv_table *old;
+    const pjv_record *edits;
+    size_t edit_count;
+    size_t old_pos;
+    size_t edit_pos;
+} merge_cursor;
+
+/* Both passes select rows with this cursor; an empty edit removes a row. */
+static const pjv_record *next_merged_row(merge_cursor *cursor, const pjv_record **previous)
 {
+    while (cursor->old_pos < cursor->old->count || cursor->edit_pos < cursor->edit_count) {
+        const pjv_record *old = cursor->old_pos < cursor->old->count ?
+                                &cursor->old->items[cursor->old_pos] : NULL;
+        const pjv_record *edit = cursor->edit_pos < cursor->edit_count ?
+                                 &cursor->edits[cursor->edit_pos] : NULL;
+        int cmp = !edit ? -1 : !old ? 1 : pjv_key_compare(old->key, edit->key);
+        if (cmp <= 0) {
+            ++cursor->old_pos;
+        }
+        *previous = cmp <= 0 ? old : NULL;
+        if (cmp < 0) {
+            return old;
+        }
+        ++cursor->edit_pos;
+        if (pjv_record_has_data(edit)) {
+            return edit;
+        }
+    }
+    return NULL;
+}
+
+pjv_status pjv_table_stage(const pjv_table *old, const pjv_record *edits,
+                          size_t count, pjv_table *next)
+{
+    const merge_cursor start = { .old = old, .edits = edits, .edit_count = count };
+    merge_cursor cursor = start;
+    const pjv_record *source, *previous;
+    size_t length = 0;
+    while (next_merged_row(&cursor, &previous)) {
+        if (length == SIZE_MAX / sizeof(pjv_record)) {
+            return PJV_NO_MEMORY;
+        }
+        ++length;
+    }
     if (!pjv_table_alloc(next, length)) {
         return PJV_NO_MEMORY;
     }
-    size_t i = 0, j = 0;
-    while (i < old->count || j < count) {
-        int cmp = j == count ? -1 : i == old->count ? 1 :
-                  pjv_key_compare(old->items[i].key, edits[j].key);
-        if (cmp < 0) {
-            next->items[next->count++] = old->items[i++];
-            continue;
-        }
-        const pjv_record *previous = cmp == 0 ? &old->items[i++] : NULL;
-        pjv_record row = edits[j++];
-        if (!pjv_record_has_data(&row)) {
-            continue;
-        }
-        if (previous) {
-            row.key = previous->key;
-            row.owns_key = previous->owns_key;
-        }
-        if (previous && pjv_value_equal(&row.value, &previous->value)) {
-            row.value = previous->value;
-        } else if (!own_value(&row.value)) {
-            pjv_table_release(next, old);
-            return PJV_NO_MEMORY;
+
+    cursor = start;
+    while ((source = next_merged_row(&cursor, &previous))) {
+        pjv_record row = *source;
+        if (source != previous) {
+            if (previous) {
+                row.key = previous->key;
+                row.owns_key = previous->owns_key;
+            }
+            if (previous && pjv_value_equal(&row.value, &previous->value)) {
+                row.value = previous->value;
+            } else if (!own_value(&row.value)) {
+                pjv_table_release(next, old);
+                return PJV_NO_MEMORY;
+            }
         }
         next->items[next->count++] = row;
     }

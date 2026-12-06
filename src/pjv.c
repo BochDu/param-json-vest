@@ -1,7 +1,7 @@
 #include "pjv.h"
-#include "internal/pjv_mem.h"
-#include "internal/pjv_state.h"
-#include "internal/pjv_store.h"
+#include "pjv_mem.h"
+#include "pjv_state.h"
+#include "pjv_store.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -283,7 +283,7 @@ static const pjv_record *advance_override(const pjv_table *table, pjv_key key, s
 }
 
 static pjv_status prepare_writes(const pjv_file_state *file, uint32_t write_level,
-                                 pjv_record *edits, size_t count, bool *changed, size_t *insertions)
+                                 pjv_record *edits, size_t count, bool *changed)
 {
     /* Scan dense batches in sorted order; keep binary search for sparse writes. */
     bool scan_params = count > 1 && count > file->config->param_count / 4;
@@ -312,7 +312,6 @@ static pjv_status prepare_writes(const pjv_file_state *file, uint32_t write_leve
         }
         edit->key = param->key;
         edit->write_threshold = write_level;
-        *insertions += previous == NULL;
         *changed = *changed || !previous || write_level != previous->write_threshold ||
                    (is_string ? !same_string : !pjv_value_equal(&edit->value, &previous->value));
     }
@@ -347,14 +346,11 @@ pjv_status pjv_write_batch(pjv *ctx, const char *source, const pjv_entry *entrie
         status = authorize_file_write(ctx->config, file->config, writer);
     }
     bool changed = false;
-    size_t insertions = 0;
     if (status == PJV_OK) {
-        status = prepare_writes(file, writer->level, edits, count, &changed, &insertions);
+        status = prepare_writes(file, writer->level, edits, count, &changed);
     }
     if (status == PJV_OK && changed) {
-        size_t existing = file->overrides.count;
-        status = insertions > SIZE_MAX - existing ? PJV_NO_MEMORY :
-                 pjv_store_apply(&ctx->config->storage, file, edits, count, existing + insertions);
+        status = pjv_store_apply(&ctx->config->storage, file, edits, count);
     }
     if (edits != &single) {
         pjv_mem_free(edits);
@@ -454,6 +450,5 @@ pjv_status pjv_reset_threshold(pjv *ctx, const char *name, pjv_key key)
         return PJV_OK;
     }
     pjv_record edit = { .key = row->key, .value = row->value };
-    size_t length = file->overrides.count - (row->value.type == PJV_NONE);
-    return pjv_store_apply(&ctx->config->storage, file, &edit, 1, length);
+    return pjv_store_apply(&ctx->config->storage, file, &edit, 1);
 }

@@ -1,4 +1,4 @@
-#include "pjv_codec.h"
+#include "pjv_snapshot_convert.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -16,8 +16,7 @@ static char *read_snapshot(const char *path, size_t *size)
     char *data = malloc(capacity);
     bool complete = false;
     while (data) {
-        /* Leave one byte for the JSON decoder's NUL terminator. */
-        const size_t room = capacity - length - 1;
+        const size_t room = capacity - length;
         const size_t count = fread(data + length, 1, room, input);
         length += count;
         if (count < room) {
@@ -40,7 +39,6 @@ static char *read_snapshot(const char *path, size_t *size)
         free(data);
         return NULL;
     }
-    data[length] = '\0';
     *size = length;
     return data;
 }
@@ -77,31 +75,17 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    /* No device schema: preserve all stored default and override layers. */
-    pjv_file_state file = {0};
-    pjv_status status = to_binary ? pjv_json_decode(&file, input, input_size)
-                                  : pjv_binary_decode(&file, input, input_size);
+    const pjv_snapshot_format source = to_binary ? PJV_SNAPSHOT_JSON : PJV_SNAPSHOT_BIN;
+    const pjv_snapshot_format target = to_binary ? PJV_SNAPSHOT_BIN : PJV_SNAPSHOT_JSON;
+    char *output;
+    size_t output_size;
+    pjv_status status = pjv_snapshot_convert(source, target, input, input_size, &output, &output_size);
     free(input);
     if (status != PJV_OK) {
-        fprintf(stderr, "pjv_convert: cannot decode input '%s' (status %d)\n", argv[2], (int)status);
-        pjv_state_release(&file);
-        return EXIT_FAILURE;
-    }
-
-    char *output = NULL;
-    size_t output_size = 0;
-    status = to_binary ? pjv_binary_encode(&file, &file.overrides, false, &output, &output_size)
-                       : pjv_json_encode(&file, &file.overrides, false, &output, &output_size);
-    pjv_state_release(&file);
-    if (status != PJV_OK) {
-        fprintf(stderr, "pjv_convert: cannot encode output '%s' (status %d)\n", argv[3], (int)status);
+        fprintf(stderr, "pjv_convert: cannot convert input '%s' (status %d)\n", argv[2], (int)status);
         return EXIT_FAILURE;
     }
     const bool saved = write_snapshot(argv[3], output, output_size);
-    if (to_binary) {
-        pjv_binary_free(output);
-    } else {
-        pjv_json_free(output);
-    }
+    pjv_snapshot_convert_free(output);
     return saved ? EXIT_SUCCESS : EXIT_FAILURE;
 }

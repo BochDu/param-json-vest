@@ -31,7 +31,7 @@
 #include "pjv_parson.h"
 #include "pjv_mem.h"
 
-#include <stdint.h>
+#include <inttypes.h>
 
 #define PARSON_IMPL_VERSION_MAJOR 1
 #define PARSON_IMPL_VERSION_MINOR 5
@@ -120,6 +120,7 @@ typedef struct json_string {
 typedef union json_value_value {
     JSON_String  string;
     double       number;
+    uint32_t     uint32_number;
     JSON_Object *object;
     JSON_Array  *array;
     int          boolean;
@@ -151,6 +152,16 @@ struct json_array_t {
     size_t       capacity;
 };
 
+/* Private storage tag and parser-only failure status. */
+enum { PJVParsonUInt32Tag = JSONBoolean + 1, PJVParsonAllocationFailure = -2 };
+
+typedef struct {
+    pjv_parson_number_reader read_number;
+    int out_of_memory;
+} JSON_Parse_Context;
+
+static JSON_Value * json_value_init_uint32(uint32_t number);
+
 /* Various */
 static void   remove_comments(char *string, const char *start_token, const char *end_token);
 static char * parson_strndup(const char *string, size_t n);
@@ -162,7 +173,6 @@ static JSON_Status   parse_utf16_hex(const char *string, unsigned int *result);
 static int           num_bytes_in_utf8_sequence(unsigned char c);
 static JSON_Status   verify_utf8_sequence(const unsigned char *string, size_t string_len, int *out_seq_len);
 static parson_bool_t is_valid_utf8(const char *string, size_t string_len);
-static parson_bool_t is_decimal(const char *string, size_t length);
 static unsigned long hash_string(const char *string, size_t n);
 
 /* JSON Object */
@@ -190,15 +200,15 @@ static const JSON_String * json_value_get_string_desc(const JSON_Value *value);
 /* Parser */
 static JSON_Status   skip_quotes(const char **string);
 static JSON_Status   parse_utf16(const char **unprocessed, char **processed);
-static char *        process_string(const char *input, size_t input_len, size_t *output_len);
-static char *        get_quoted_string(const char **string, size_t *output_string_len);
-static JSON_Value *  parse_object_value(const char **string, size_t nesting);
-static JSON_Value *  parse_array_value(const char **string, size_t nesting);
-static JSON_Value *  parse_string_value(const char **string);
-static JSON_Value *  parse_boolean_value(const char **string);
-static JSON_Value *  parse_number_value(const char **string);
-static JSON_Value *  parse_null_value(const char **string);
-static JSON_Value *  parse_value(const char **string, size_t nesting);
+static char *        process_string(const char *input, size_t input_len, size_t *output_len, JSON_Parse_Context *context);
+static char *        get_quoted_string(const char **string, size_t *output_string_len, JSON_Parse_Context *context);
+static JSON_Value *  parse_object_value(const char **string, size_t nesting, JSON_Parse_Context *context);
+static JSON_Value *  parse_array_value(const char **string, size_t nesting, JSON_Parse_Context *context);
+static JSON_Value *  parse_string_value(const char **string, JSON_Parse_Context *context);
+static JSON_Value *  parse_boolean_value(const char **string, JSON_Parse_Context *context);
+static JSON_Value *  parse_number_value(const char **string, size_t nesting, const char *key, JSON_Parse_Context *context);
+static JSON_Value *  parse_null_value(const char **string, JSON_Parse_Context *context);
+static JSON_Value *  parse_value(const char **string, size_t nesting, const char *key, JSON_Parse_Context *context);
 
 /* Serialization */
 static int json_serialize_to_buffer_r(const JSON_Value *value, char *buf, int level, parson_bool_t is_pretty, char *num_buf);
@@ -379,19 +389,37 @@ static parson_bool_t is_valid_utf8(const char *string, size_t string_len) {
     return PARSON_TRUE;
 }
 
-static parson_bool_t is_decimal(const char *string, size_t length) {
-    if (length > 1 && string[0] == '0' && string[1] != '.') {
-        return PARSON_FALSE;
-    }
-    if (length > 2 && !strncmp(string, "-0", 2) && string[2] != '.') {
-        return PARSON_FALSE;
-    }
-    while (length--) {
-        if (strchr("xX", string[length])) {
-            return PARSON_FALSE;
+static parson_bool_t json_digit(char c) {
+    return c >= '0' && c <= '9';
+}
+
+static const char * json_number_end(const char *p) {
+    p += *p == '-';
+    if (*p == '0') {
+        if (json_digit(*++p)) {
+            return NULL;
         }
+    } else {
+        if (!json_digit(*p)) {
+            return NULL;
+        }
+        do { ++p; } while (json_digit(*p));
     }
-    return PARSON_TRUE;
+    if (*p == '.') {
+        if (!json_digit(*++p)) {
+            return NULL;
+        }
+        do { ++p; } while (json_digit(*p));
+    }
+    if (*p == 'e' || *p == 'E') {
+        ++p;
+        p += *p == '+' || *p == '-';
+        if (!json_digit(*p)) {
+            return NULL;
+        }
+        do { ++p; } while (json_digit(*p));
+    }
+    return p;
 }
 
 static unsigned long hash_string(const char *string, size_t n) {
@@ -469,7 +497,7 @@ error:
     parson_free(object->values);
     parson_free(object->cell_ixs);
     parson_free(object->hashes);
-    return JSONFailure;
+    return PJVParsonAllocationFailure;
 }
 
 static void json_object_deinit(JSON_Object *object, parson_bool_t free_keys, parson_bool_t free_values) {
@@ -509,7 +537,7 @@ static JSON_Status json_object_grow_and_rehash(JSON_Object *object) {
     size_t new_capacity = MAX(object->cell_capacity * 2, STARTING_CAPACITY);
     JSON_Status res = json_object_init(&new_object, new_capacity);
     if (res != JSONSuccess) {
-        return JSONFailure;
+        return res;
     }
 
     wrapping_value = json_object_get_wrapping_value(object);
@@ -581,7 +609,7 @@ static JSON_Status json_object_add(JSON_Object *object, char *name, JSON_Value *
     if (object->count >= object->item_capacity) {
         res = json_object_grow_and_rehash(object);
         if (res != JSONSuccess) {
-            return JSONFailure;
+            return res;
         }
         cell_ix = json_object_get_cell_ix(object, name, strlen(name), hash, &found);
     }
@@ -711,8 +739,9 @@ static JSON_Array * json_array_make(JSON_Value *wrapping_value) {
 static JSON_Status json_array_add(JSON_Array *array, JSON_Value *value) {
     if (array->count >= array->capacity) {
         size_t new_capacity = MAX(array->capacity * 2, STARTING_CAPACITY);
-        if (json_array_resize(array, new_capacity) != JSONSuccess) {
-            return JSONFailure;
+        JSON_Status res = json_array_resize(array, new_capacity);
+        if (res != JSONSuccess) {
+            return res;
         }
     }
     value->parent = json_array_get_wrapping_value(array);
@@ -728,7 +757,7 @@ static JSON_Status json_array_resize(JSON_Array *array, size_t new_capacity) {
     }
     new_items = (JSON_Value**)parson_malloc(new_capacity * sizeof(JSON_Value*));
     if (new_items == NULL) {
-        return JSONFailure;
+        return PJVParsonAllocationFailure;
     }
     if (array->items != NULL && array->count > 0) {
         memcpy(new_items, array->items, array->count * sizeof(JSON_Value*));
@@ -831,13 +860,14 @@ static JSON_Status parse_utf16(const char **unprocessed, char **processed) {
 
 /* Copies and processes passed string up to supplied length.
 Example: "\u006Corem ipsum" -> lorem ipsum */
-static char* process_string(const char *input, size_t input_len, size_t *output_len) {
+static char* process_string(const char *input, size_t input_len, size_t *output_len, JSON_Parse_Context *context) {
     const char *input_ptr = input;
     size_t initial_size = (input_len + 1) * sizeof(char);
     size_t final_size = 0;
     char *output = NULL, *output_ptr = NULL, *resized_output = NULL;
     output = (char*)parson_malloc(initial_size);
     if (output == NULL) {
+        context->out_of_memory = 1;
         goto error;
     }
     output_ptr = output;
@@ -875,6 +905,7 @@ static char* process_string(const char *input, size_t input_len, size_t *output_
     /* todo: don't resize if final_size == initial_size */
     resized_output = (char*)parson_malloc(final_size);
     if (resized_output == NULL) {
+        context->out_of_memory = 1;
         goto error;
     }
     memcpy(resized_output, output, final_size);
@@ -886,9 +917,17 @@ error:
     return NULL;
 }
 
+/* Use only after a constructor's arguments have been validated. */
+static JSON_Value * parse_result(JSON_Value *value, JSON_Parse_Context *context) {
+    if (!value) {
+        context->out_of_memory = 1;
+    }
+    return value;
+}
+
 /* Return processed contents of a string between quotes and
    skips passed argument to a matching quote. */
-static char * get_quoted_string(const char **string, size_t *output_string_len) {
+static char * get_quoted_string(const char **string, size_t *output_string_len, JSON_Parse_Context *context) {
     const char *string_start = *string;
     size_t input_string_len = 0;
     JSON_Status status = skip_quotes(string);
@@ -896,41 +935,41 @@ static char * get_quoted_string(const char **string, size_t *output_string_len) 
         return NULL;
     }
     input_string_len = *string - string_start - 2; /* length without quotes */
-    return process_string(string_start + 1, input_string_len, output_string_len);
+    return process_string(string_start + 1, input_string_len, output_string_len, context);
 }
 
-static JSON_Value * parse_value(const char **string, size_t nesting) {
+static JSON_Value * parse_value(const char **string, size_t nesting, const char *key, JSON_Parse_Context *context) {
     if (nesting > MAX_NESTING) {
         return NULL;
     }
     SKIP_WHITESPACES(string);
     switch (**string) {
         case '{':
-            return parse_object_value(string, nesting + 1);
+            return parse_object_value(string, nesting + 1, context);
         case '[':
-            return parse_array_value(string, nesting + 1);
+            return parse_array_value(string, nesting + 1, context);
         case '\"':
-            return parse_string_value(string);
+            return parse_string_value(string, context);
         case 'f': case 't':
-            return parse_boolean_value(string);
+            return parse_boolean_value(string, context);
         case '-':
         case '0': case '1': case '2': case '3': case '4':
         case '5': case '6': case '7': case '8': case '9':
-            return parse_number_value(string);
+            return parse_number_value(string, nesting, key, context);
         case 'n':
-            return parse_null_value(string);
+            return parse_null_value(string, context);
         default:
             return NULL;
     }
 }
 
-static JSON_Value * parse_object_value(const char **string, size_t nesting) {
+static JSON_Value * parse_object_value(const char **string, size_t nesting, JSON_Parse_Context *context) {
     JSON_Status status = JSONFailure;
     JSON_Value *output_value = NULL, *new_value = NULL;
     JSON_Object *output_object = NULL;
     char *new_key = NULL;
 
-    output_value = json_value_init_object();
+    output_value = parse_result(json_value_init_object(), context);
     if (output_value == NULL) {
         return NULL;
     }
@@ -947,7 +986,7 @@ static JSON_Value * parse_object_value(const char **string, size_t nesting) {
     }
     while (**string != '\0') {
         size_t key_len = 0;
-        new_key = get_quoted_string(string, &key_len);
+        new_key = get_quoted_string(string, &key_len, context);
         /* We do not support key names with embedded \0 chars */
         if (!new_key) {
             json_value_free(output_value);
@@ -965,7 +1004,7 @@ static JSON_Value * parse_object_value(const char **string, size_t nesting) {
             return NULL;
         }
         SKIP_CHAR(string);
-        new_value = parse_value(string, nesting);
+        new_value = parse_value(string, nesting, new_key, context);
         if (new_value == NULL) {
             parson_free(new_key);
             json_value_free(output_value);
@@ -973,6 +1012,7 @@ static JSON_Value * parse_object_value(const char **string, size_t nesting) {
         }
         status = json_object_add(output_object, new_key, new_value);
         if (status != JSONSuccess) {
+            context->out_of_memory = status == PJVParsonAllocationFailure;
             parson_free(new_key);
             json_value_free(new_value);
             json_value_free(output_value);
@@ -997,10 +1037,10 @@ static JSON_Value * parse_object_value(const char **string, size_t nesting) {
     return output_value;
 }
 
-static JSON_Value * parse_array_value(const char **string, size_t nesting) {
+static JSON_Value * parse_array_value(const char **string, size_t nesting, JSON_Parse_Context *context) {
     JSON_Value *output_value = NULL, *new_array_value = NULL;
     JSON_Array *output_array = NULL;
-    output_value = json_value_init_array();
+    output_value = parse_result(json_value_init_array(), context);
     if (output_value == NULL) {
         return NULL;
     }
@@ -1016,12 +1056,14 @@ static JSON_Value * parse_array_value(const char **string, size_t nesting) {
         return output_value;
     }
     while (**string != '\0') {
-        new_array_value = parse_value(string, nesting);
+        new_array_value = parse_value(string, nesting, NULL, context);
         if (new_array_value == NULL) {
             json_value_free(output_value);
             return NULL;
         }
-        if (json_array_add(output_array, new_array_value) != JSONSuccess) {
+        JSON_Status status = json_array_add(output_array, new_array_value);
+        if (status != JSONSuccess) {
+            context->out_of_memory = status == PJVParsonAllocationFailure;
             json_value_free(new_array_value);
             json_value_free(output_value);
             return NULL;
@@ -1037,23 +1079,27 @@ static JSON_Value * parse_array_value(const char **string, size_t nesting) {
         }
     }
     SKIP_WHITESPACES(string);
-    if (**string != ']' || /* Trim array after parsing is over */
-        json_array_resize(output_array, json_array_get_count(output_array)) != JSONSuccess) {
-            json_value_free(output_value);
-            return NULL;
+    /* Trim array after parsing is over. */
+    JSON_Status status = **string == ']'
+        ? json_array_resize(output_array, json_array_get_count(output_array))
+        : JSONFailure;
+    if (status != JSONSuccess) {
+        context->out_of_memory = status == PJVParsonAllocationFailure;
+        json_value_free(output_value);
+        return NULL;
     }
     SKIP_CHAR(string);
     return output_value;
 }
 
-static JSON_Value * parse_string_value(const char **string) {
+static JSON_Value * parse_string_value(const char **string, JSON_Parse_Context *context) {
     JSON_Value *value = NULL;
     size_t new_string_len = 0;
-    char *new_string = get_quoted_string(string, &new_string_len);
+    char *new_string = get_quoted_string(string, &new_string_len, context);
     if (new_string == NULL) {
         return NULL;
     }
-    value = json_value_init_string_no_copy(new_string, new_string_len);
+    value = parse_result(json_value_init_string_no_copy(new_string, new_string_len), context);
     if (value == NULL) {
         parson_free(new_string);
         return NULL;
@@ -1061,39 +1107,55 @@ static JSON_Value * parse_string_value(const char **string) {
     return value;
 }
 
-static JSON_Value * parse_boolean_value(const char **string) {
+static JSON_Value * parse_boolean_value(const char **string, JSON_Parse_Context *context) {
     size_t true_token_size = SIZEOF_TOKEN("true");
     size_t false_token_size = SIZEOF_TOKEN("false");
     if (strncmp("true", *string, true_token_size) == 0) {
         *string += true_token_size;
-        return json_value_init_boolean(1);
+        return parse_result(json_value_init_boolean(1), context);
     } else if (strncmp("false", *string, false_token_size) == 0) {
         *string += false_token_size;
-        return json_value_init_boolean(0);
+        return parse_result(json_value_init_boolean(0), context);
     }
     return NULL;
 }
 
-static JSON_Value * parse_number_value(const char **string) {
-    char *end;
-    double number = 0;
+static JSON_Value * parse_number_value(const char **string, size_t nesting, const char *key, JSON_Parse_Context *context) {
+    const char *start = *string;
+    const char *end = json_number_end(start);
+    char *double_end;
+    double number;
+    if (!end) {
+        return NULL;
+    }
+    if (context->read_number) {
+        uint32_t exact;
+        pjv_parson_number_kind kind = context->read_number(nesting, key, start, end, &exact);
+        if (kind == PJVParsonInvalidNumber) {
+            return NULL;
+        }
+        if (kind == PJVParsonUInt32) {
+            *string = end;
+            return parse_result(json_value_init_uint32(exact), context);
+        }
+    }
     errno = 0;
-    number = strtod(*string, &end);
+    number = strtod(start, &double_end);
     if (errno == ERANGE && (number <= -HUGE_VAL || number >= HUGE_VAL)) {
         return NULL;
     }
-    if ((errno && errno != ERANGE) || !is_decimal(*string, end - *string)) {
+    if ((errno && errno != ERANGE) || double_end != end || IS_NUMBER_INVALID(number)) {
         return NULL;
     }
     *string = end;
-    return json_value_init_number(number);
+    return parse_result(json_value_init_number(number), context);
 }
 
-static JSON_Value * parse_null_value(const char **string) {
+static JSON_Value * parse_null_value(const char **string, JSON_Parse_Context *context) {
     size_t token_size = SIZEOF_TOKEN("null");
     if (strncmp("null", *string, token_size) == 0) {
         *string += token_size;
-        return json_value_init_null();
+        return parse_result(json_value_init_null(), context);
     }
     return NULL;
 }
@@ -1237,15 +1299,19 @@ static int json_serialize_to_buffer_r(const JSON_Value *value, char *buf, int le
             }
             return written_total;
         case JSONNumber:
-            num = json_value_get_number(value);
             if (buf != NULL) {
                 num_buf = buf;
             }
-            if (parson_number_serialization_function) {
-                written = parson_number_serialization_function(num, num_buf);
+            if (value->type == PJVParsonUInt32Tag) {
+                written = parson_sprintf(num_buf, "%" PRIu32, value->value.uint32_number);
             } else {
-                const char *float_format = parson_float_format ? parson_float_format : PARSON_DEFAULT_FLOAT_FORMAT;
-                written = parson_sprintf(num_buf, float_format, num);
+                num = json_value_get_number(value);
+                if (parson_number_serialization_function) {
+                    written = parson_number_serialization_function(num, num_buf);
+                } else {
+                    const char *float_format = parson_float_format ? parson_float_format : PARSON_DEFAULT_FLOAT_FORMAT;
+                    written = parson_sprintf(num_buf, float_format, num);
+                }
             }
             if (written < 0) {
                 return -1;
@@ -1339,18 +1405,34 @@ static int json_serialize_string(const char *string, size_t len, char *buf) {
 
 
 JSON_Value * json_parse_string(const char *string) {
+    return pjv_parson_parse_string_ex(string, NULL, NULL);
+}
+
+JSON_Value *pjv_parson_parse_string_ex(const char *string, pjv_parson_number_reader read_number,
+                                      int *out_of_memory) {
+    JSON_Parse_Context context = { read_number, 0 };
+    JSON_Value *value;
+    if (out_of_memory) {
+        *out_of_memory = 0;
+    }
     if (string == NULL) {
         return NULL;
     }
     if (string[0] == '\xEF' && string[1] == '\xBB' && string[2] == '\xBF') {
         string = string + 3; /* Support for UTF-8 BOM */
     }
-    return parse_value((const char**)&string, 0);
+    value = parse_value(&string, 0, NULL, &context);
+    if (out_of_memory) {
+        *out_of_memory = context.out_of_memory;
+    }
+    return value;
 }
 
 JSON_Value * json_parse_string_with_comments(const char *string) {
     JSON_Value *result = NULL;
-    char *string_mutable_copy = NULL, *string_mutable_copy_ptr = NULL;
+    char *string_mutable_copy = NULL;
+    const char *string_mutable_copy_ptr;
+    JSON_Parse_Context context = { NULL, 0 };
     string_mutable_copy = parson_strdup(string);
     if (string_mutable_copy == NULL) {
         return NULL;
@@ -1358,7 +1440,7 @@ JSON_Value * json_parse_string_with_comments(const char *string) {
     remove_comments(string_mutable_copy, "/*", "*/");
     remove_comments(string_mutable_copy, "//", "\n");
     string_mutable_copy_ptr = string_mutable_copy;
-    result = parse_value((const char**)&string_mutable_copy_ptr, 0);
+    result = parse_value(&string_mutable_copy_ptr, 0, NULL, &context);
     parson_free(string_mutable_copy);
     return result;
 }
@@ -1517,7 +1599,7 @@ JSON_Value * json_array_get_wrapping_value(const JSON_Array *array) {
 
 /* JSON Value API */
 JSON_Value_Type json_value_get_type(const JSON_Value *value) {
-    return value ? value->type : JSONError;
+    return value ? (value->type == PJVParsonUInt32Tag ? JSONNumber : value->type) : JSONError;
 }
 
 JSON_Object * json_value_get_object(const JSON_Value *value) {
@@ -1543,6 +1625,9 @@ size_t json_value_get_string_len(const JSON_Value *value) {
 }
 
 double json_value_get_number(const JSON_Value *value) {
+    if (value && value->type == PJVParsonUInt32Tag) {
+        return (double)value->value.uint32_number;
+    }
     return json_value_get_type(value) == JSONNumber ? value->value.number : 0;
 }
 
@@ -1626,6 +1711,36 @@ JSON_Value * json_value_init_string_with_len(const char *string, size_t length) 
         parson_free(copy);
     }
     return value;
+}
+
+static JSON_Value * json_value_init_uint32(uint32_t number) {
+    JSON_Value *value = (JSON_Value*)parson_malloc(sizeof(JSON_Value));
+    if (value) {
+        value->parent = NULL;
+        value->type = PJVParsonUInt32Tag;
+        value->value.uint32_number = number;
+    }
+    return value;
+}
+
+int pjv_parson_value_get_uint32(const JSON_Value *value, uint32_t *out) {
+    if (!value || value->type != PJVParsonUInt32Tag) {
+        return 0;
+    }
+    *out = value->value.uint32_number;
+    return 1;
+}
+
+JSON_Status pjv_parson_object_set_uint32(JSON_Object *object, const char *name, uint32_t number) {
+    JSON_Value *value = json_value_init_uint32(number);
+    if (!value) {
+        return JSONFailure;
+    }
+    if (json_object_set_value(object, name, value) != JSONSuccess) {
+        json_value_free(value);
+        return JSONFailure;
+    }
+    return JSONSuccess;
 }
 
 JSON_Value * json_value_init_number(double number) {
@@ -1730,7 +1845,9 @@ JSON_Value * json_value_deep_copy(const JSON_Value *value) {
         case JSONBoolean:
             return json_value_init_boolean(json_value_get_boolean(value));
         case JSONNumber:
-            return json_value_init_number(json_value_get_number(value));
+            return value->type == PJVParsonUInt32Tag
+                ? json_value_init_uint32(value->value.uint32_number)
+                : json_value_init_number(json_value_get_number(value));
         case JSONString:
             temp_string = json_value_get_string_desc(value);
             if (temp_string == NULL) {

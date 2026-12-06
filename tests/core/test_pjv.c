@@ -702,11 +702,14 @@ static void test_invalid_snapshots_and_config(void)
     static const char *const invalid[] = {
         "{}",
         "{\"format\":2,\"default_id\":\"v1\",\"groups\":{}}",
+        "{\"format\":1.00000000000000001,\"default_id\":\"v1\",\"groups\":{}}",
         "{\"format\":1,\"default_id\":\"v1\",\"groups\":{},\"unexpected\":true}",
         "{\"format\":1,\"default_id\":\"v1\",\"groups\":{}} trailing",
         "{\"format\":1,\"default_id\":\"v1\",\"groups\":{},}",
         "{\"format\":1,\"default_id\":\"v1\",\"groups\":{"
           "\"audio\":{\"volume\":{\"threshold\":1.5}}}}",
+        "{\"format\":1,\"default_id\":\"v1\",\"groups\":{"
+          "\"audio\":{\"volume\":{\"threshold\":4294967295.0000000001}}}}",
         "{\"format\":1,\"default_id\":\"v1\",\"groups\":{"
           "\"audio\":{\"title\":{\"explicit\":\"a\\u0000b\"}}}}",
         "{\"format\":1,\"default_id\":\"v1\",\"groups\":{},\"groups\":{}}",
@@ -729,8 +732,8 @@ static void test_invalid_snapshots_and_config(void)
     db.fail_read = true;
     EXPECT(pjv_open(&cfg, &ctx), PJV_STORAGE_ERROR);
     db.fail_read = false;
-    put(&db, 0, "{\"format\":1,\"default_id\":\"v1\",\"groups\":{"
-                "\"audio\":{\"volume\":{\"default\":2,\"explicit\":6,\"threshold\":4294967295}}}}");
+    put(&db, 0, "{\"fo\\u0072mat\":1e0,\"default_id\":\"v1\",\"groups\":{"
+                "\"audio\":{\"volume\":{\"default\":2,\"explicit\":6,\"\\u0074hreshold\":4294967295.0}}}}");
     ctx = open_config(&cfg);
     EXPECT(set_number(ctx, APP, VOLUME, "admin", 7), PJV_DENIED);
     CHECK(!db.attempts[0]);
@@ -1076,12 +1079,14 @@ static void test_snapshot_layers(void)
     pjv_param params[] = {
         PJV_PARAM_NUMBER(g, a, 1, PJV_NO_BOUNDS),
         PJV_PARAM_NUMBER(g, b, 2, PJV_NO_BOUNDS),
-        PJV_PARAM_STRING(next, label, "")
+        PJV_PARAM_STRING(next, label, ""),
+        PJV_PARAM_NUMBER(next, added, 3, PJV_NO_BOUNDS)
     };
-    const pjv_key a = params[0].key, b = params[1].key, label = params[2].key;
+    const pjv_key a = params[0].key, b = params[1].key;
+    const pjv_key label = params[2].key, added = params[3].key;
     pjv_file_config file = files[0];
     file.params = params;
-    file.param_count = COUNT(params);
+    file.param_count = COUNT(params) - 1;
     pjv_config cfg = config_for(&db, 1);
     cfg.file_list.ptr = &file;
     pjv *ctx = open_config(&cfg);
@@ -1090,10 +1095,14 @@ static void test_snapshot_layers(void)
 
     params[1].default_value.as.number = 20;
     params[2].default_value.as.string = "new";
+    file.param_count = COUNT(params);
     ctx = open_config(&cfg);
     number_is(ctx, APP, a, 99);
     number_is(ctx, APP, b, 2);
     string_is(ctx, APP, label, "");
+    double value = -1;
+    EXPECT(pjv_get_number(ctx, (pjv_ref){ APP, added }, &value), PJV_NO_VALUE);
+    CHECK(value == -1);
     CHECK(db.writes[0] == 1);
     EXPECT(set_number(ctx, APP, a, "worker", 5), PJV_DENIED);
     EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
@@ -1102,6 +1111,7 @@ static void test_snapshot_layers(void)
     number_is(ctx, APP, a, 99);
     number_is(ctx, APP, b, 20);
     string_is(ctx, APP, label, "new");
+    number_is(ctx, APP, added, 3);
     EXPECT(set_number(ctx, APP, b, "worker", 21), PJV_OK);
     EXPECT(set_string(ctx, APP, label, "worker", ""), PJV_OK);
     pjv_close(ctx);

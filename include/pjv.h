@@ -5,11 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Snapshot format. Define PJV_BINARY_SNAPSHOT=1 for a compact, versioned
-   binary snapshot; the default is JSON text. PJV_SNAPSHOT_EXTENSION provides
+/* Snapshot format. The default is a compact, versioned binary snapshot.
+   Define PJV_BINARY_SNAPSHOT=0 for JSON text. PJV_SNAPSHOT_EXTENSION provides
    the matching filename suffix; it does not change storage paths. */
 #ifndef PJV_BINARY_SNAPSHOT
-#define PJV_BINARY_SNAPSHOT 0
+#define PJV_BINARY_SNAPSHOT 1
 #endif
 #if PJV_BINARY_SNAPSHOT
 #define PJV_SNAPSHOT_EXTENSION "bin"
@@ -141,6 +141,9 @@ typedef struct {
    saved value violating an integer-only parameter's constraints returns
    PJV_FORMAT_ERROR. An invalid built-in default returns PJV_INVALID_ARGUMENT.
    Keep the configuration alive and unchanged until close.
+   For each snapshot a handle may modify, the application must ensure that
+   handle is the only writer from open through close, including through path
+   aliases or external writers. The library does not reload before saving.
    Concurrent calls on the same handle are not supported, even for reads. The
    library does not lock the handle. When sharing it across threads, use the same
    caller-owned mutex for all calls, including pjv_close, and ensure no thread
@@ -151,9 +154,12 @@ void pjv_close(pjv *ctx);
 /* File names in references and maintenance calls use the configured name,
    or the path when no name is set. */
 
-/* Read the explicit value if present, otherwise the default. A known key with
-   neither returns PJV_NO_VALUE. Typed reads return PJV_VALIDATION_FAILED if
-   the effective value has a different type. On failure, out is unchanged.
+/* Read the explicit value if present, otherwise the current default. Loaded
+   snapshots use their saved defaults, without per-key fallback. A missing
+   snapshot or a successful pjv_sync_defaults selects the compiled defaults.
+   A known key with neither an explicit nor a current default value returns
+   PJV_NO_VALUE. Typed reads return PJV_VALIDATION_FAILED if the effective
+   value has a different type. On failure, out is unchanged.
    Strings are borrowed until the next successful mutation of that file or close.
    For a shared handle, keep the mutex held while using the string. Copy the
    string before unlocking if it is needed later or by another thread. */

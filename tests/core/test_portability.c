@@ -2,9 +2,13 @@
 #include "test_allocator.h"
 #include "test_check.h"
 
+#if defined(PJV_ENABLE_SNAPSHOT_CONVERT) && PJV_ENABLE_SNAPSHOT_CONVERT
+#include "pjv_snapshot_convert.h"
+#endif
 #if !PJV_BINARY_SNAPSHOT
 #include <parson.h>
 #endif
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -223,7 +227,7 @@ static pjv *open_with_allocation_failures(const pjv_config *config, const ram_st
         pjv_status status = pjv_open(config, &ctx);
         alloc_budget = SIZE_MAX;
         check_read_buffers(store);
-        CHECK(status == PJV_NO_MEMORY || status == PJV_FORMAT_ERROR);
+        EXPECT(status, PJV_NO_MEMORY);
         CHECK(!ctx && !live_allocations);
         check_host_allocator_unused();
         failed_after_last_read |= last->successful_reads != reads;
@@ -442,6 +446,147 @@ static void test_partial_open_cleanup(void)
     check_ram_snapshot(&db[1], saved_snapshot, saved_snapshot_size);
 }
 
+#if defined(PJV_ENABLE_SNAPSHOT_CONVERT) && PJV_ENABLE_SNAPSHOT_CONVERT
+static void check_conversion_allocation_failures(pjv_snapshot_format source, pjv_snapshot_format target,
+                                                 const char *input, size_t input_size)
+{
+    const size_t live_before = live_allocations;
+    const size_t start = allocation_attempts;
+    char *output;
+    size_t output_size;
+    EXPECT(pjv_snapshot_convert(source, target, input, input_size, &output, &output_size), PJV_OK);
+    pjv_snapshot_convert_free(output);
+    const size_t attempts = allocation_attempts - start;
+    CHECK(attempts > 1 && live_allocations == live_before);
+
+    char marker;
+    for (size_t budget = 0; budget < attempts; ++budget) {
+        output = &marker;
+        output_size = 123;
+        alloc_budget = budget;
+        pjv_status status = pjv_snapshot_convert(source, target, input, input_size, &output, &output_size);
+        alloc_budget = SIZE_MAX;
+        EXPECT(status, PJV_NO_MEMORY);
+        CHECK(output == &marker && output_size == 123 && live_allocations == live_before);
+    }
+}
+
+static void test_snapshot_json_metadata(void)
+{
+    static const struct {
+        const char *format;
+        const char *threshold;
+        pjv_status status;
+        bool has_threshold;
+    } examples[] = {
+        { "1.000e+0", "429496729500e-2", PJV_OK, true },
+        { "1", "-0.000e+3", PJV_OK, false },
+        { "1", "4294967296", PJV_FORMAT_ERROR, false },
+        { "1", "4294967295.0000000001", PJV_FORMAT_ERROR, false },
+        { "1", "1.00000000000000001", PJV_FORMAT_ERROR, false },
+        { "1", "-0.001", PJV_FORMAT_ERROR, false },
+        { "1.00000000000000001", "1", PJV_FORMAT_ERROR, false },
+        { "0.99999999999999999", "1", PJV_FORMAT_ERROR, false }
+    };
+    for (size_t i = 0; i < sizeof(examples) / sizeof(examples[0]); ++i) {
+        char input[256];
+        int length = snprintf(input, sizeof(input),
+                              "{\"format\":%s,\"default_id\":\"old\",\"groups\":{\"app\":{"
+                              "\"route\":{\"explicit\":1.00000000000000001,\"threshold\":%s}}}}",
+                              examples[i].format, examples[i].threshold);
+        CHECK(length > 0 && (size_t)length < sizeof(input));
+        char *bin = input;
+        size_t bin_size = 123;
+        EXPECT(pjv_snapshot_convert(PJV_SNAPSHOT_JSON, PJV_SNAPSHOT_BIN, input, (size_t)length,
+                                    &bin, &bin_size), examples[i].status);
+        if (examples[i].status != PJV_OK) {
+            CHECK(bin == input && bin_size == 123);
+            continue;
+        }
+        char *json;
+        size_t json_size;
+        EXPECT(pjv_snapshot_convert(PJV_SNAPSHOT_BIN, PJV_SNAPSHOT_JSON, bin, bin_size,
+                                    &json, &json_size), PJV_OK);
+        const char *threshold = strstr(json, "\"threshold\":");
+        if (examples[i].has_threshold) {
+            CHECK(threshold && !strncmp(threshold, "\"threshold\":4294967295}",
+                                        sizeof("\"threshold\":4294967295}") - 1));
+            CHECK(strstr(json, "\"explicit\":1,"));
+        } else {
+            CHECK(!threshold && strstr(json, "\"explicit\":1}"));
+        }
+        CHECK(json_size == strlen(json));
+        pjv_snapshot_convert_free(json);
+        pjv_snapshot_convert_free(bin);
+    }
+    CHECK(!live_allocations);
+}
+
+static void test_snapshot_conversion(void)
+{
+    static const char expected[] = "{\"format\":1,\"default_id\":\"old\",\"groups\":{\"app\":{"
+                                   "\"enabled\":{\"default\":false},\"lock\":{\"threshold\":9},"
+                                   "\"route\":{\"explicit\":\"old\\/value\",\"threshold\":5}}}}";
+    char input[sizeof(expected) - 1];
+    memcpy(input, expected, sizeof(input));
+
+    char *bin;
+    size_t bin_size;
+    EXPECT(pjv_snapshot_convert(PJV_SNAPSHOT_JSON, PJV_SNAPSHOT_BIN, input, sizeof(input), &bin, &bin_size), PJV_OK);
+    CHECK(!memcmp(input, expected, sizeof(input)) && bin_size > 4 && !memcmp(bin, "PJVB", 4));
+    char *json;
+    size_t json_size;
+    EXPECT(pjv_snapshot_convert(PJV_SNAPSHOT_BIN, PJV_SNAPSHOT_JSON, bin, bin_size, &json, &json_size), PJV_OK);
+    CHECK(json_size == strlen(json));
+    char *round_trip;
+    size_t round_trip_size;
+    EXPECT(pjv_snapshot_convert(PJV_SNAPSHOT_JSON, PJV_SNAPSHOT_BIN, json, json_size,
+                                &round_trip, &round_trip_size), PJV_OK);
+    CHECK(round_trip_size == bin_size && !memcmp(round_trip, bin, bin_size));
+    pjv_snapshot_convert_free(round_trip);
+
+    const pjv_param params[] = { { .key = enabled, .type = PJV_BOOL }, { .key = route, .type = PJV_STRING } };
+    const pjv_file_config file = { .path = SNAPSHOT_PATH, .name = settings, .default_id = "current",
+                                   .params = params, .param_count = sizeof(params) / sizeof(params[0]) };
+    ram_file db = { .path = SNAPSHOT_PATH };
+    ram_store store = { .files = &db, .count = 1 };
+    const pjv_config config = {
+        .file_list = { .ptr = &file, .count = 1 },
+        .storage = { .user = &store, .read_all = read_ram, .replace_atomic = replace_ram, .release_read = release_ram }
+    };
+#if PJV_BINARY_SNAPSHOT
+    set_ram_snapshot(&db, bin, bin_size);
+#else
+    set_ram_snapshot(&db, json, json_size);
+#endif
+    pjv *ctx;
+    EXPECT(pjv_open(&config, &ctx), PJV_OK);
+    check_route(ctx, "old/value");
+    pjv_close(ctx);
+    check_read_buffers(&store);
+    CHECK(!db.writes);
+
+    check_conversion_allocation_failures(PJV_SNAPSHOT_JSON, PJV_SNAPSHOT_BIN, input, sizeof(input));
+    check_conversion_allocation_failures(PJV_SNAPSHOT_BIN, PJV_SNAPSHOT_JSON, bin, bin_size);
+
+    char *untouched = input;
+    size_t untouched_size = 123;
+    EXPECT(pjv_snapshot_convert(PJV_SNAPSHOT_JSON, PJV_SNAPSHOT_JSON, input, sizeof(input),
+                                &untouched, &untouched_size), PJV_INVALID_ARGUMENT);
+    EXPECT(pjv_snapshot_convert(PJV_SNAPSHOT_JSON, PJV_SNAPSHOT_BIN, NULL, sizeof(input),
+                                &untouched, &untouched_size), PJV_INVALID_ARGUMENT);
+    bin[bin_size - 1] ^= 1;
+    EXPECT(pjv_snapshot_convert(PJV_SNAPSHOT_BIN, PJV_SNAPSHOT_JSON, bin, bin_size,
+                                &untouched, &untouched_size), PJV_FORMAT_ERROR);
+    CHECK(untouched == input && untouched_size == 123 && !memcmp(input, expected, sizeof(input)));
+    pjv_snapshot_convert_free(json);
+    pjv_snapshot_convert_free(bin);
+    pjv_snapshot_convert_free(NULL);
+    CHECK(!live_allocations);
+    check_host_allocator_unused();
+}
+#endif
+
 int main(void)
 {
 #if !PJV_BINARY_SNAPSHOT
@@ -450,6 +595,10 @@ int main(void)
 #endif
     test_ram_storage();
     test_partial_open_cleanup();
+#if defined(PJV_ENABLE_SNAPSHOT_CONVERT) && PJV_ENABLE_SNAPSHOT_CONVERT
+    test_snapshot_conversion();
+    test_snapshot_json_metadata();
+#endif
 #if !PJV_BINARY_SNAPSHOT
     CHECK(!host_allocations);
     JSON_Value *value = json_value_init_string("host/path");

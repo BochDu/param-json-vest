@@ -147,6 +147,7 @@ extern "C"
 
 #define PARSON_VERSION_STRING "1.5.4"
 
+#include <stdint.h>
 #include <stddef.h>   /* size_t */
 
 /* Types and enums */
@@ -170,6 +171,21 @@ enum json_result_t {
     JSONFailure = -1
 };
 typedef int JSON_Status;
+
+typedef enum {
+    PJVParsonInvalidNumber,
+    PJVParsonDouble,
+    PJVParsonUInt32
+} pjv_parson_number_kind;
+/* start/end delimit a valid JSON number. depth is 1 for root object members. */
+typedef pjv_parson_number_kind (*pjv_parson_number_reader)(size_t depth, const char *key,
+                                                          const char *start, const char *end,
+                                                          uint32_t *out);
+JSON_Value *pjv_parson_parse_string_ex(const char *string, pjv_parson_number_reader read_number,
+                                      int *out_of_memory);
+int pjv_parson_value_get_uint32(const JSON_Value *value, uint32_t *out);
+JSON_Status pjv_parson_object_set_uint32(JSON_Object *object, const char *name, uint32_t number);
+
 
 typedef void * (*JSON_Malloc_Function)(size_t);
 typedef void   (*JSON_Free_Function)(void *);
