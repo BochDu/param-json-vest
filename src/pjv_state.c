@@ -1,6 +1,7 @@
 #include "pjv_state.h"
 #include "pjv_mem.h"
 
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
@@ -477,6 +478,107 @@ void pjv_state_release(pjv_file_state *file)
     pjv_table_release(&file->overrides, NULL);
     pjv_mem_free(file->order);
     *file = (pjv_file_state){0};
+}
+
+typedef struct {
+    uint64_t high, low;
+} defaults_hash;
+
+static void hash_byte(defaults_hash *hash, unsigned byte)
+{
+    /* FNV-1a 128: multiply by 2^88 + 315 modulo 2^128, without wide integers. */
+    const uint64_t low = hash->low ^ byte;
+    const uint64_t a = (low & UINT32_MAX) * 315;
+    const uint64_t b = (low >> 32) * 315 + (a >> 32);
+    hash->low = (b << 32) | (a & UINT32_MAX);
+    hash->high = hash->high * 315 + (b >> 32) + (low << 24);
+}
+
+static void hash_text(defaults_hash *hash, const char *text)
+{
+    const unsigned char *p = (const unsigned char *)text;
+    do {
+        hash_byte(hash, *p);
+    } while (*p++);
+}
+
+static pjv_status hash_default(defaults_hash *hash, pjv_key key, pjv_value value)
+{
+    hash_text(hash, key.group);
+    hash_text(hash, key.key);
+    switch (value.type) {
+    case PJV_BOOL:
+        hash_byte(hash, 1);
+        hash_byte(hash, value.as.boolean);
+        break;
+    case PJV_NUMBER: {
+#if FLT_RADIX == 2
+        int exponent = 0;
+        double fraction = frexp(fabs(value.as.number), &exponent);
+        hash_byte(hash, 2);
+        hash_byte(hash, !!signbit(value.as.number));
+        const uint64_t encoded = fraction == 0.0 ? 0 : (uint64_t)exponent;
+        for (int shift = 56; shift >= 0; shift -= 8) {
+            hash_byte(hash, (unsigned)((encoded >> shift) & 0xff));
+        }
+        /* Encode exact binary digits independent of double size and byte order. */
+        while (fraction != 0.0) {
+            fraction *= 256.0;
+            const unsigned digit = (unsigned)fraction;
+            hash_byte(hash, 1);
+            hash_byte(hash, digit);
+            fraction -= digit;
+        }
+        hash_byte(hash, 0);
+        break;
+#else
+        return PJV_FORMAT_ERROR;
+#endif
+    }
+    case PJV_STRING:
+        hash_byte(hash, 3);
+        hash_text(hash, value.as.string);
+        break;
+    default:
+        return PJV_FORMAT_ERROR;
+    }
+    return PJV_OK;
+}
+
+pjv_status pjv_state_defaults_uuid(const pjv_file_state *file, bool saved, char out[PJV_UUID_SIZE])
+{
+    defaults_hash hash = { UINT64_C(0x6c62272e07bb0142), UINT64_C(0x62b821756295c58d) };
+    hash_text(&hash, "pjv-defaults-uuid-v1");
+    const size_t count = saved ? file->disk_defaults.count : file->config->param_count;
+    for (size_t i = 0; i < count; ++i) {
+        const pjv_record *record = saved ? &file->disk_defaults.items[i] : NULL;
+        const pjv_param *param = saved ? NULL : pjv_state_param_at(file, i);
+        const pjv_value value = saved ? record->value : param->default_value;
+        if (value.type != PJV_NONE) {
+            const pjv_status status = hash_default(&hash, saved ? record->key : param->key, value);
+            if (status != PJV_OK) {
+                return status;
+            }
+        }
+    }
+
+    const char hex[] = "0123456789abcdef";
+    size_t pos = 0;
+    for (unsigned i = 0; i < 32; ++i) {
+        if (i == 8 || i == 12 || i == 16 || i == 20) {
+            out[pos++] = '-';
+        }
+        const uint64_t half = i < 16 ? hash.high : hash.low;
+        unsigned digit = (unsigned)((half >> ((15 - i % 16) * 4)) & 0xf);
+        if (i == 12) {
+            digit = 8;
+        } else if (i == 16) {
+            digit = (digit & 3) | 8;
+        }
+        out[pos++] = hex[digit];
+    }
+    out[pos] = '\0';
+    return PJV_OK;
 }
 
 bool pjv_state_has_key(const pjv_file_state *file, pjv_key key)

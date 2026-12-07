@@ -197,6 +197,15 @@ pjv_value pjv_value_string(const char *value);
    No authorization or storage commit occurs. */
 pjv_status pjv_write_batch(pjv *ctx, const char *source, const pjv_entry *entries, size_t count);
 
+/* These queries do not write snapshots. Both return PJV_NO_VALUE if there is
+   no saved snapshot, and set *changed only on PJV_OK. */
+/* Compare only the saved and configured default_id strings. */
+pjv_status pjv_default_id_changed(const pjv *ctx, const char *file, bool *changed);
+/* Compare default value contents, ignoring default_id, overrides and thresholds.
+   On success, print both UUIDs and the change result to stdout.
+   Numeric UUIDs require binary floating point; otherwise returns PJV_FORMAT_ERROR. */
+pjv_status pjv_default_uuid_changed(const pjv *ctx, const char *file, bool *changed);
+
 /* Direct maintenance does not take a source or call auth.cb.
    Callers must control access. */
 

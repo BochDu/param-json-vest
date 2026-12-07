@@ -3,6 +3,7 @@
 #include "pjv_state.h"
 #include "pjv_store.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -395,6 +396,76 @@ pjv_status pjv_write_string(pjv *ctx, pjv_ref ref, const char *source, const cha
 }
 
 /* File maintenance */
+
+static pjv_status lookup_snapshot(const pjv *ctx, const char *name, pjv_file_state **file)
+{
+    pjv_status status = lookup_file(ctx, name, file);
+    return status == PJV_OK && !(*file)->present ? PJV_NO_VALUE : status;
+}
+
+pjv_status pjv_default_id_changed(const pjv *ctx, const char *name, bool *changed)
+{
+    if (!changed) {
+        return PJV_INVALID_ARGUMENT;
+    }
+    pjv_file_state *file;
+    pjv_status status = lookup_snapshot(ctx, name, &file);
+    if (status == PJV_OK) {
+        *changed = file->disk_default_id && strcmp(file->disk_default_id, file->config->default_id);
+    }
+    return status;
+}
+
+static bool saved_defaults_match(const pjv_file_state *file)
+{
+    const pjv_table *saved = &file->disk_defaults;
+    size_t index = 0;
+    for (size_t i = 0; i < file->config->param_count; ++i) {
+        const pjv_param *param = pjv_state_param_at(file, i);
+        if (param->default_value.type == PJV_NONE) {
+            continue;
+        }
+        if (index == saved->count || pjv_key_compare(param->key, saved->items[index].key) ||
+            !pjv_value_equal(&param->default_value, &saved->items[index].value)) {
+            return false;
+        }
+        ++index;
+    }
+    return index == saved->count;
+}
+
+pjv_status pjv_default_uuid_changed(const pjv *ctx, const char *name, bool *changed)
+{
+    if (!changed) {
+        return PJV_INVALID_ARGUMENT;
+    }
+    pjv_file_state *file;
+    pjv_status status = lookup_snapshot(ctx, name, &file);
+    if (status != PJV_OK) {
+        return status;
+    }
+
+    char firmware_uuid[PJV_UUID_SIZE], saved_uuid[PJV_UUID_SIZE];
+    status = pjv_state_defaults_uuid(file, false, firmware_uuid);
+    if (status != PJV_OK) {
+        return status;
+    }
+    const char *snapshot_uuid = firmware_uuid;
+    bool differs = false;
+    if (file->disk_default_id) {
+        status = pjv_state_defaults_uuid(file, true, saved_uuid);
+        if (status != PJV_OK) {
+            return status;
+        }
+        snapshot_uuid = saved_uuid;
+        /* A UUID match must not hide an actual value change. */
+        differs = strcmp(snapshot_uuid, firmware_uuid) || !saved_defaults_match(file);
+    }
+    *changed = differs;
+    printf("[pjv] %s defaults: saved_uuid=%s, firmware_uuid=%s, changed=%s\n",
+           file_name(file->config), snapshot_uuid, firmware_uuid, *changed ? "yes" : "no");
+    return PJV_OK;
+}
 
 pjv_status pjv_sync_defaults(pjv *ctx, const char *name)
 {

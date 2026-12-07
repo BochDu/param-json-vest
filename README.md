@@ -57,7 +57,7 @@ mkdir -p build/device-run
 (cd build && ctest --output-on-failure)
 ```
 
-首次 `boot` 生成五份快照；默认值及其标识一致时，再次 `boot` 不写盘。`run` 演示日常读写，`factory` 和 `private` 演示受限文件的模拟会话鉴权。非 POSIX 环境请保持 `PJV_BUILD_EXAMPLE=OFF`。
+首次 `boot` 生成五份快照；再次 `boot` 不改写已有快照。手写 `default_id` 或实际默认值有变化时，示例会分别报告两个检测结果，并继续使用已保存的默认值。只要已有快照，检测默认值时就会打印新旧 UUID。确认更新时运行 `./build/pjv_demo build/device-run sync`。`run` 演示日常读写，`factory` 和 `private` 演示受限文件的模拟会话鉴权。非 POSIX 环境请保持 `PJV_BUILD_EXAMPLE=OFF`。
 
 ## 接入
 
@@ -71,7 +71,7 @@ target_link_libraries(my_app PRIVATE pjv::pjv)
 应用包含 [`pjv.h`](include/pjv.h) 即可使用 API；如需手写参数表的辅助宏或 `.def` 清单，再使用 [`pjv_schema.h`](include/pjv_schema.h)。接入步骤：
 
 1. 配置参数表、[存储回调](USAGE.md#存储回调与提交)和写入来源；受限文件还需提供鉴权回调才能显式写入。
-2. 调用 `pjv_open` 加载快照。快照缺失时可直接读取内置默认值；需要立即创建快照或启用新版默认值时，调用 `pjv_sync_defaults`。默认值更新规则见[读取与维护](USAGE.md#读取与维护)。
+2. 调用 `pjv_open` 加载快照。应用可用 `pjv_default_id_changed` 和 `pjv_default_uuid_changed` 分别检查手写标签和实际默认值；确认采用新版默认值时，再调用 `pjv_sync_defaults`。快照缺失时可直接读取内置默认值。详见[读取与维护](USAGE.md#读取与维护)。
 3. 用 `pjv_ref` 指定文件、组和键来读写；用完调用 `pjv_close`。配置及其引用的数据须保持有效且不变，直到关闭句柄。
 
 同一底层快照只允许一个写入者；多个线程共享一个句柄时还需要外部锁。详见[存储回调与提交](USAGE.md#存储回调与提交)及[多线程与字符串生命周期](USAGE.md#多线程与字符串生命周期)。

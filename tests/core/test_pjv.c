@@ -1073,6 +1073,82 @@ static void test_typed_reads_saved_values(void)
 
 #endif
 
+static void test_defaults_changed(void)
+{
+    store db = {0};
+    pjv_param params[COUNT(app_params)];
+    memcpy(params, app_params, sizeof(params));
+    params[2].default_value.as.number = 0.25;
+    pjv_file_config file = files[0];
+    file.params = params;
+    pjv_config cfg = config_for(&db, 1);
+    cfg.file_list.ptr = &file;
+    pjv *ctx = open_config(&cfg);
+    bool changed = true;
+    EXPECT(pjv_default_id_changed(ctx, APP, &changed), PJV_NO_VALUE);
+    CHECK(changed);
+    EXPECT(pjv_default_uuid_changed(ctx, APP, &changed), PJV_NO_VALUE);
+    CHECK(changed && !db.attempts[0]);
+    EXPECT(pjv_default_id_changed(ctx, "unknown", &changed), PJV_NOT_FOUND);
+    EXPECT(pjv_default_uuid_changed(ctx, "unknown", &changed), PJV_NOT_FOUND);
+    CHECK(changed);
+    EXPECT(pjv_default_id_changed(ctx, APP, NULL), PJV_INVALID_ARGUMENT);
+    EXPECT(pjv_default_uuid_changed(ctx, APP, NULL), PJV_INVALID_ARGUMENT);
+    EXPECT(set_string(ctx, APP, TITLE, "admin", "saved"), PJV_OK);
+    pjv_close(ctx);
+
+    params[0].default_value.as.number = 6;
+    ctx = open_config(&cfg);
+    EXPECT(pjv_default_id_changed(ctx, APP, &changed), PJV_OK);
+    CHECK(!changed);
+    EXPECT(pjv_default_uuid_changed(ctx, APP, &changed), PJV_OK);
+    CHECK(changed);
+    number_is(ctx, APP, VOLUME, 5);
+    CHECK(db.attempts[0] == 1);
+    pjv_close(ctx);
+
+    ctx = open_config(&cfg);
+    db.fail_write = true;
+    EXPECT(pjv_sync_defaults(ctx, APP), PJV_STORAGE_ERROR);
+    changed = false;
+    EXPECT(pjv_default_uuid_changed(ctx, APP, &changed), PJV_OK);
+    CHECK(changed);
+    number_is(ctx, APP, VOLUME, 5);
+    db.fail_write = false;
+    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
+    EXPECT(pjv_default_uuid_changed(ctx, APP, &changed), PJV_OK);
+    CHECK(!changed);
+    number_is(ctx, APP, VOLUME, 6);
+    string_is(ctx, APP, TITLE, "saved");
+    EXPECT(set_string(ctx, APP, TITLE, "worker", "lower"), PJV_DENIED);
+    pjv_close(ctx);
+
+    file.default_id = "same-values-new-id";
+    ctx = open_config(&cfg);
+    EXPECT(pjv_default_id_changed(ctx, APP, &changed), PJV_OK);
+    CHECK(changed);
+    EXPECT(pjv_default_uuid_changed(ctx, APP, &changed), PJV_OK);
+    CHECK(!changed);
+    CHECK(db.writes[0] == 2);
+    pjv_close(ctx);
+
+    params[0].default_value.as.number = 7;
+    ctx = open_config(&cfg);
+    EXPECT(pjv_default_id_changed(ctx, APP, &changed), PJV_OK);
+    CHECK(changed);
+    changed = false;
+    EXPECT(pjv_default_uuid_changed(ctx, APP, &changed), PJV_OK);
+    CHECK(changed && db.writes[0] == 2);
+    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
+    EXPECT(pjv_default_id_changed(ctx, APP, &changed), PJV_OK);
+    CHECK(!changed);
+    changed = true;
+    EXPECT(pjv_default_uuid_changed(ctx, APP, &changed), PJV_OK);
+    CHECK(!changed && db.writes[0] == 3);
+    pjv_close(ctx);
+    dispose(&db);
+}
+
 static void test_snapshot_layers(void)
 {
     store db = {0};
@@ -1339,6 +1415,7 @@ static void test_update_cases(void)
 
 static void test_snapshot_cases(void)
 {
+    test_defaults_changed();
     test_snapshot_layers();
     test_snapshot_integer_schema_change();
     test_signed_zero_round_trip();

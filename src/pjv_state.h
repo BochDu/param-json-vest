@@ -82,6 +82,8 @@ pjv_status pjv_table_stage_revert(const pjv_table *old, pjv_revert_mode mode,
 pjv_status pjv_state_prepare(pjv_file_state *file, const pjv_file_config *cfg);
 void pjv_state_release(pjv_file_state *file);
 void pjv_state_clear_disk_defaults(pjv_file_state *file);
+#define PJV_UUID_SIZE 37 /* 36 characters plus the terminating NUL. */
+pjv_status pjv_state_defaults_uuid(const pjv_file_state *file, bool saved, char out[PJV_UUID_SIZE]);
 static inline const pjv_param *pjv_state_param_at(const pjv_file_state *file, size_t i)
 {
     return file->order ? file->order[i] : &file->config->params[i];

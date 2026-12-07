@@ -25,6 +25,7 @@ typedef enum {
     DEMO_INVALID,
     DEMO_RUN,
     DEMO_BOOT_ONLY,
+    DEMO_SYNC,
     DEMO_FACTORY_SESSION,
     DEMO_PRIVATE_SESSION
 } demo_mode;
@@ -84,13 +85,15 @@ int main(int argc, char **argv)
         mode = DEMO_RUN;
     } else if (!strcmp(command, "boot")) {
         mode = DEMO_BOOT_ONLY;
+    } else if (!strcmp(command, "sync")) {
+        mode = DEMO_SYNC;
     } else if (!strcmp(command, "factory")) {
         mode = DEMO_FACTORY_SESSION;
     } else if (!strcmp(command, "private")) {
         mode = DEMO_PRIVATE_SESSION;
     }
     if (argc < 2 || argc > 3 || mode == DEMO_INVALID) {
-        fprintf(stderr, "Usage: %s DIR [boot|run|factory|private]\n", argv[0]);
+        fprintf(stderr, "Usage: %s DIR [boot|sync|run|factory|private]\n", argv[0]);
         return EXIT_FAILURE;
     }
 
@@ -117,7 +120,7 @@ int main(int argc, char **argv)
         .auth = { .cb = authorize_write, .user_ctx = &mode }
     };
 
-    puts("[boot] Load saved snapshots and sync compiled defaults");
+    puts("[boot] Load saved snapshots and check compiled defaults");
     pjv *ctx = NULL;
     pjv_status status = pjv_open(&config, &ctx);
     if (status != PJV_OK) {
@@ -125,10 +128,29 @@ int main(int argc, char **argv)
         goto done;
     }
     for (size_t i = 0; i < file_count; ++i) {
-        status = pjv_sync_defaults(ctx, files[i].name);
-        if (status != PJV_OK) {
-            fprintf(stderr, "[boot] Could not sync %s\n", files[i].path);
+        bool id_changed = false, uuid_changed = false;
+        status = pjv_default_id_changed(ctx, files[i].name, &id_changed);
+        const bool missing = status == PJV_NO_VALUE;
+        if (status == PJV_OK) {
+            status = pjv_default_uuid_changed(ctx, files[i].name, &uuid_changed);
+        }
+        if (!missing && status != PJV_OK) {
+            fprintf(stderr, "[boot] Could not check defaults for %s\n", files[i].path);
             goto done;
+        }
+        const bool changed = id_changed || uuid_changed;
+        if (changed) {
+            printf("[boot] %s changed: default_id=%s, default_uuid=%s\n", files[i].name,
+                   id_changed ? "yes" : "no", uuid_changed ? "yes" : "no");
+        }
+        if (missing || (mode == DEMO_SYNC && changed)) {
+            status = pjv_sync_defaults(ctx, files[i].name);
+            if (status != PJV_OK) {
+                fprintf(stderr, "[boot] Could not sync %s\n", files[i].path);
+                goto done;
+            }
+        } else if (changed) {
+            printf("[boot] %s kept saved defaults; run sync to apply\n", files[i].name);
         }
         printf("[boot] %s ready (default_id=%s)\n", files[i].name, files[i].default_id);
     }
@@ -192,7 +214,7 @@ int main(int argc, char **argv)
         }
     }
 
-    if (mode != DEMO_BOOT_ONLY) {
+    if (mode != DEMO_BOOT_ONLY && mode != DEMO_SYNC) {
         const pjv_status factory_expected = mode == DEMO_FACTORY_SESSION ? PJV_OK : PJV_DENIED;
         status = pjv_write_string(ctx, PJV_KEY(factory, metadata, serial),
                                   sources[FACTORY_LINE].name, "demo-0001");
