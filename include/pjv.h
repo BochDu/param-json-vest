@@ -1,21 +1,11 @@
 #ifndef PJV_H
 #define PJV_H
 
+#include "pjv_config.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-
-/* Snapshot format. The default is a compact, versioned binary snapshot.
-   Define PJV_BINARY_SNAPSHOT=0 for JSON text. PJV_SNAPSHOT_EXTENSION provides
-   the matching filename suffix; it does not change storage paths. */
-#ifndef PJV_BINARY_SNAPSHOT
-#define PJV_BINARY_SNAPSHOT 1
-#endif
-#if PJV_BINARY_SNAPSHOT
-#define PJV_SNAPSHOT_EXTENSION "bin"
-#else
-#define PJV_SNAPSHOT_EXTENSION "json"
-#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -112,17 +102,15 @@ typedef struct {
 
 typedef struct {
     void *user;
-    /* On PJV_OK, return *size bytes of the snapshot. JSON snapshots are
-       followed by a NUL; binary snapshots are opaque and may contain NUL.
-       The library only reads the buffer. On failure the backend keeps
-       ownership; PJV_NOT_FOUND means missing. */
+    /* On PJV_OK, return *size bytes of the BIN snapshot. No trailing NUL is
+       required. The library only reads the buffer. On failure the backend
+       keeps ownership; PJV_NOT_FOUND means missing. */
     pjv_status (*read_all)(void *user, const char *path, char **data, size_t *size);
-    /* Required. Borrow size bytes (including embedded NULs in binary mode)
+    /* Required. Borrow size bytes (possibly including embedded NULs)
        only during the call. On failure the previous data must be intact. */
     pjv_status (*replace_atomic)(void *user, const char *path, const char *data, size_t size);
-    /* Called once with the read buffer and size after each PJV_OK read, even on
-       decode failure. If omitted, buffers must be compatible with standard free().
-       Required in PJV_REQUIRE_RELEASE_READ builds. */
+    /* Called once after each PJV_OK read, even on decode failure. If omitted,
+       the library releases the buffer with standard free(). */
     void (*release_read)(void *user, char *data, size_t size);
 } pjv_storage;
 
@@ -148,9 +136,9 @@ typedef struct {
     } auth;
 } pjv_config;
 
-/* Loads snapshots without writing them. A JSON null in a value field or a
-   saved value violating an integer-only or fixed-length bytes constraint
-   returns PJV_FORMAT_ERROR. An invalid built-in default returns PJV_INVALID_ARGUMENT.
+/* Loads BIN snapshots without writing them. A saved value violating an
+   integer-only or fixed-length bytes constraint returns PJV_FORMAT_ERROR.
+   An invalid built-in default returns PJV_INVALID_ARGUMENT.
    Keep the configuration alive and unchanged until close.
    For each snapshot a handle may modify, the application must ensure that
    handle is the only writer from open through close, including through path

@@ -4,8 +4,48 @@
 #include <float.h>
 #include <limits.h>
 #include <math.h>
-#include <stdlib.h>
 #include <string.h>
+
+static void swap_elements(unsigned char *left, unsigned char *right, size_t width)
+{
+    for (size_t i = 0; i < width; ++i) {
+        unsigned char byte = left[i];
+        left[i] = right[i];
+        right[i] = byte;
+    }
+}
+
+static void sift_down(unsigned char *base, size_t root, size_t count, size_t width,
+                      int (*compare)(const void *, const void *))
+{
+    while (root < count / 2) {
+        size_t child = 2 * root + 1;
+        if (child + 1 < count && compare(base + child * width, base + (child + 1) * width) < 0) {
+            ++child;
+        }
+        unsigned char *parent = base + root * width;
+        unsigned char *candidate = base + child * width;
+        if (compare(parent, candidate) >= 0) {
+            return;
+        }
+        swap_elements(parent, candidate, width);
+        root = child;
+    }
+}
+
+/* Iterative heapsort bounds reverse-order work without scratch allocation. */
+void pjv_sort(void *base, size_t count, size_t width, int (*compare)(const void *, const void *))
+{
+    unsigned char *bytes = base;
+    for (size_t i = count / 2; i; --i) {
+        sift_down(bytes, i - 1, count, width, compare);
+    }
+    while (count > 1) {
+        --count;
+        swap_elements(bytes, bytes + count * width, width);
+        sift_down(bytes, 0, count, width, compare);
+    }
+}
 
 /* Memory helpers */
 
@@ -86,12 +126,33 @@ bool pjv_utf8_valid(const char *text)
 bool pjv_value_valid(const pjv_value *value)
 {
     switch (value->type) {
-    case PJV_BOOL: return true;
-    case PJV_NUMBER: return isfinite(value->as.number);
-    case PJV_STRING: return pjv_utf8_valid(value->as.string);
-    case PJV_BYTES: return value->as.bytes.data != NULL;
-    default: return false;
+    case PJV_BOOL:
+        return true;
+    case PJV_NUMBER:
+        return isfinite(value->as.number);
+    case PJV_STRING:
+        return pjv_utf8_valid(value->as.string);
+    case PJV_BYTES:
+        return value->as.bytes.data != NULL;
+    default:
+        return false;
     }
+}
+
+static bool valid_integer(double number)
+{
+    uint64_t bits;
+    memcpy(&bits, &number, sizeof(bits));
+    bits &= UINT64_MAX >> 1;
+    if (!bits) {
+        return true;
+    }
+    const unsigned exponent = (unsigned)(bits >> 52);
+    if (exponent < 1023 || bits > UINT64_C(0x4340000000000000)) { /* 2^53 */
+        return false;
+    }
+    return exponent >= 1023 + 52 ||
+           !(bits & (UINT64_C(0x000fffffffffffff) >> (exponent - 1023)));
 }
 
 bool pjv_param_value_matches(const pjv_param *param, const pjv_value *value)
@@ -106,11 +167,9 @@ bool pjv_param_value_matches(const pjv_param *param, const pjv_value *value)
         return true;
     }
     const double number = value->as.number;
-    const double integer_limit = 0x1p53;
     const pjv_bounds *bounds = param->bounds;
     return (!bounds || (number >= bounds->min && number <= bounds->max)) &&
-           (!param->integer_only || (number >= -integer_limit && number <= integer_limit &&
-                                    trunc(number) == number));
+           (!param->integer_only || valid_integer(number));
 }
 
 bool pjv_value_equal(const pjv_value *a, const pjv_value *b)
@@ -119,15 +178,18 @@ bool pjv_value_equal(const pjv_value *a, const pjv_value *b)
         return false;
     }
     switch (a->type) {
-    case PJV_BOOL: return a->as.boolean == b->as.boolean;
+    case PJV_BOOL:
+        return a->as.boolean == b->as.boolean;
     case PJV_NUMBER:
         return a->as.number == b->as.number &&
                (a->as.number != 0.0 || !!signbit(a->as.number) == !!signbit(b->as.number));
-    case PJV_STRING: return !strcmp(a->as.string, b->as.string);
+    case PJV_STRING:
+        return !strcmp(a->as.string, b->as.string);
     case PJV_BYTES:
         return a->as.bytes.length == b->as.bytes.length &&
                !memcmp(a->as.bytes.data, b->as.bytes.data, a->as.bytes.length);
-    default: return true;
+    default:
+        return true;
     }
 }
 
@@ -151,13 +213,38 @@ static bool own_value(pjv_value *value, size_t string_size)
 static const void *owned_data(const pjv_value *value)
 {
     switch (value->type) {
-    case PJV_STRING: return value->as.string;
-    case PJV_BYTES: return value->as.bytes.data;
-    default: return NULL;
+    case PJV_STRING:
+        return value->as.string;
+    case PJV_BYTES:
+        return value->as.bytes.data;
+    default:
+        return NULL;
     }
 }
 
 /* Sorted record tables */
+
+bool pjv_record_own_edit(pjv_record *edit, const pjv_record *previous)
+{
+    if (previous) {
+        edit->key = previous->key;
+        edit->owns_key = previous->owns_key;
+        if (pjv_value_equal(&edit->value, &previous->value)) {
+            edit->value = previous->value;
+            return true;
+        }
+    }
+    size_t length = edit->value.type == PJV_STRING ? strlen(edit->value.as.string) : 0;
+    return own_value(&edit->value, length);
+}
+
+void pjv_record_release_value(const pjv_record *drop, const pjv_record *keep)
+{
+    const void *data = owned_data(&drop->value);
+    if (data && (keep->value.type != drop->value.type || data != owned_data(&keep->value))) {
+        pjv_mem_free((void *)data);
+    }
+}
 
 int pjv_record_compare(const void *a, const void *b)
 {
@@ -176,13 +263,13 @@ static int compare_lookup_key(pjv_key key, pjv_key candidate, const char **match
     return strcmp(key.key, candidate.key);
 }
 
-const pjv_record *pjv_table_find(const pjv_table *rows, pjv_key key)
+pjv_record *pjv_table_find(const pjv_table *rows, pjv_key key)
 {
     const char *matched_group = key.group;
     size_t lo = 0, hi = rows->count;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        const pjv_record *row = &rows->items[mid];
+        pjv_record *row = &rows->items[mid];
         int cmp = compare_lookup_key(key, row->key, &matched_group);
         if (!cmp) {
             return row;
@@ -333,40 +420,39 @@ pjv_status pjv_table_stage(const pjv_table *old, const pjv_record *edits,
     cursor = start;
     while ((source = next_merged_row(&cursor, &previous))) {
         pjv_record row = *source;
-        if (source != previous) {
-            if (previous) {
-                row.key = previous->key;
-                row.owns_key = previous->owns_key;
-            }
-            if (previous && pjv_value_equal(&row.value, &previous->value)) {
-                row.value = previous->value;
-            } else if (!own_value(&row.value, row.value.type == PJV_STRING ?
-                                             strlen(row.value.as.string) : 0)) {
-                pjv_table_release(next, old);
-                return PJV_NO_MEMORY;
-            }
+        if (source != previous && !pjv_record_own_edit(&row, previous)) {
+            pjv_table_release(next, old);
+            return PJV_NO_MEMORY;
         }
         next->items[next->count++] = row;
     }
     return PJV_OK;
 }
 
-static int list_key_compare(const void *a, const void *b)
+static unsigned int row_bit(size_t index)
 {
-    return pjv_key_compare(*(const pjv_key *)a, *(const pjv_key *)b);
+    return 1u << (index % CHAR_BIT);
 }
 
 static size_t retain_rows(const pjv_table *old, const pjv_key *keys, size_t count,
-                          bool keep_listed, pjv_record *out)
+                          bool keep_listed, const unsigned char *marked, pjv_record *out)
 {
-    size_t j = 0, retained = 0;
+    size_t retained = 0, j = 0;
     for (size_t i = 0; i < old->count; ++i) {
         const pjv_record *row = &old->items[i];
-        int cmp = 0;
-        while (j < count && (cmp = pjv_key_compare(keys[j], row->key)) < 0) {
-            ++j;
+        bool listed = false;
+        if (marked) {
+            listed = (marked[i / CHAR_BIT] & row_bit(i)) != 0;
+        } else {
+            while (j < count) {
+                int cmp = pjv_key_compare(keys[j], row->key);
+                if (cmp >= 0) {
+                    listed = !cmp;
+                    break;
+                }
+                ++j;
+            }
         }
-        bool listed = j < count && !cmp;
         if (listed == keep_listed) {
             if (out) {
                 out[retained] = *row;
@@ -388,34 +474,41 @@ pjv_status pjv_table_stage_revert(const pjv_table *old, pjv_revert_mode mode,
         *changed = true;
         return PJV_OK;
     }
-    pjv_key *sorted = NULL;
-    for (size_t i = 1; i < count; ++i) {
-        if (pjv_key_compare(keys[i - 1], keys[i]) > 0) {
-            sorted = pjv_alloc_array(count, sizeof(*keys));
-            if (!sorted) {
-                return PJV_NO_MEMORY;
+
+    size_t i = 1;
+    while (i < count && pjv_key_compare(keys[i - 1], keys[i]) <= 0) {
+        ++i;
+    }
+    unsigned char *marked = NULL;
+    if (i < count) {
+        size_t bytes = old->count / CHAR_BIT + (old->count % CHAR_BIT != 0);
+        marked = pjv_mem_alloc(bytes);
+        if (!marked) {
+            return PJV_NO_MEMORY;
+        }
+        memset(marked, 0, bytes);
+        for (i = 0; i < count; ++i) {
+            const pjv_record *row = pjv_table_find(old, keys[i]);
+            if (row) {
+                size_t index = (size_t)(row - old->items);
+                marked[index / CHAR_BIT] |= (unsigned char)row_bit(index);
             }
-            memcpy(sorted, keys, count * sizeof(*keys));
-            qsort(sorted, count, sizeof(*sorted), list_key_compare);
-            keys = sorted;
-            break;
         }
     }
-
     bool keep_listed = mode == PJV_REVERT_EXCEPT_LIST;
-    size_t retained = retain_rows(old, keys, count, keep_listed, NULL);
+    size_t retained = retain_rows(old, keys, count, keep_listed, marked, NULL);
     pjv_status status = PJV_OK;
     if (retained != old->count) {
         if (!pjv_table_alloc(next, retained)) {
             status = PJV_NO_MEMORY;
         } else {
             if (retained) {
-                next->count = retain_rows(old, keys, count, keep_listed, next->items);
+                next->count = retain_rows(old, keys, count, keep_listed, marked, next->items);
             }
             *changed = true;
         }
     }
-    pjv_mem_free(sorted);
+    pjv_mem_free(marked);
     return status;
 }
 
@@ -501,7 +594,7 @@ pjv_status pjv_state_prepare(pjv_file_state *file, const pjv_file_config *cfg)
     for (size_t i = 0; i < cfg->param_count; ++i) {
         file->order[i] = &cfg->params[i];
     }
-    qsort(file->order, cfg->param_count, sizeof(*file->order), param_compare);
+    pjv_sort(file->order, cfg->param_count, sizeof(*file->order), param_compare);
     for (size_t i = 1; i < cfg->param_count; ++i) {
         if (!pjv_key_compare(file->order[i - 1]->key, file->order[i]->key)) {
             return PJV_INVALID_ARGUMENT;

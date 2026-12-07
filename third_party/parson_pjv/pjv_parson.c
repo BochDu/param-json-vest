@@ -843,11 +843,11 @@ static JSON_Status parse_utf16(const char **unprocessed, char **processed) {
         if (status != JSONSuccess || trail < 0xDC00 || trail > 0xDFFF) { /* valid trail surrogate? (0xDC00..0xDFFF) */
             return JSONFailure;
         }
-        cp = ((((lead - 0xD800) & 0x3FF) << 10) | ((trail - 0xDC00) & 0x3FF)) + 0x010000;
-        processed_ptr[0] = (((cp >> 18) & 0x07) | 0xF0); /* 11110xxx */
-        processed_ptr[1] = (((cp >> 12) & 0x3F) | 0x80); /* 10xxxxxx */
-        processed_ptr[2] = (((cp >> 6)  & 0x3F) | 0x80); /* 10xxxxxx */
-        processed_ptr[3] = (((cp)       & 0x3F) | 0x80); /* 10xxxxxx */
+        const uint32_t scalar = (((uint32_t)lead - 0xD800u) << 10) + (trail - 0xDC00u) + UINT32_C(0x10000);
+        processed_ptr[0] = (((scalar >> 18) & 0x07) | 0xF0); /* 11110xxx */
+        processed_ptr[1] = (((scalar >> 12) & 0x3F) | 0x80); /* 10xxxxxx */
+        processed_ptr[2] = (((scalar >> 6)  & 0x3F) | 0x80); /* 10xxxxxx */
+        processed_ptr[3] = (((scalar)       & 0x3F) | 0x80); /* 10xxxxxx */
         processed_ptr += 3;
     } else { /* trail surrogate before lead surrogate */
         return JSONFailure;

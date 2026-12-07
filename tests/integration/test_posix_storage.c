@@ -25,9 +25,6 @@ static void check_snapshot(const pjv_storage *storage, const char *path,
     EXPECT(storage->read_all(storage->user, path, &data, &size), PJV_OK);
     CHECK(data && size == expected_size);
     CHECK(!memcmp(data, expected, size));
-#if !PJV_BINARY_SNAPSHOT
-    CHECK(data[size] == '\0');
-#endif
     storage->release_read(storage->user, data, size);
 }
 
@@ -64,24 +61,38 @@ int main(void)
     size_t size;
     EXPECT(storage.read_all(storage.user, path, &data, &size), PJV_NOT_FOUND);
 
-    const char first[] = "{\"version\":1}";
+    const char first[] = { '\x01', '\x02', '\x03' };
     const char second[] = { 'P', 'J', 'V', 'B', '\0', '\x01', '\x7f' };
-    EXPECT(storage.replace_atomic(storage.user, path, first, sizeof(first) - 1), PJV_OK);
-    check_snapshot(&storage, path, first, sizeof(first) - 1);
+    EXPECT(storage.replace_atomic(storage.user, path, first, sizeof(first)), PJV_OK);
+    check_snapshot(&storage, path, first, sizeof(first));
     CHECK(commits == 1);
     EXPECT(storage.replace_atomic(storage.user, path, second, sizeof(second)), PJV_OK);
     check_snapshot(&storage, path, second, sizeof(second));
     CHECK(commits == 2);
 
-    expect_short_write(&storage, path, first, sizeof(first) - 1);
+    expect_short_write(&storage, path, first, sizeof(first));
     check_snapshot(&storage, path, second, sizeof(second));
     CHECK(commits == 2);
 
     CHECK(unlink(path) == 0);
     CHECK(mkdir(path, 0700) == 0);
-    EXPECT(storage.replace_atomic(storage.user, path, first, sizeof(first) - 1), PJV_STORAGE_ERROR);
+    EXPECT(storage.replace_atomic(storage.user, path, first, sizeof(first)), PJV_STORAGE_ERROR);
     CHECK(commits == 2);
     CHECK(rmdir(path) == 0);
+
+    if (pathconf(directory, _PC_NAME_MAX) >= 255) {
+        char long_path[sizeof(directory) + 1 + 255];
+        const size_t prefix = sizeof(directory);
+        memcpy(long_path, directory, prefix - 1);
+        long_path[prefix - 1] = '/';
+        memset(long_path + prefix, 's', 255);
+        long_path[prefix + 255] = '\0';
+        expected_path = long_path;
+        EXPECT(storage.replace_atomic(storage.user, long_path, first, sizeof(first)), PJV_OK);
+        EXPECT(storage.replace_atomic(storage.user, long_path, second, sizeof(second)), PJV_OK);
+        check_snapshot(&storage, long_path, second, sizeof(second));
+        CHECK(commits == 4 && unlink(long_path) == 0);
+    }
     CHECK(rmdir(directory) == 0);
     return EXIT_SUCCESS;
 }

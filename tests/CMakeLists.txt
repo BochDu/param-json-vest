@@ -1,8 +1,10 @@
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(PJV_BUILD_BENCHMARKS)
+    pjv_add_library(pjv_benchmark_lib)
+    pjv_use_allocator(pjv_benchmark_lib "${CMAKE_CURRENT_SOURCE_DIR}/core/test_allocator.h")
     add_executable(pjv_bench benchmarks/bench_pjv.c)
-    target_link_libraries(pjv_bench PRIVATE pjv::pjv)
+    target_link_libraries(pjv_bench PRIVATE pjv_benchmark_lib)
 endif()
 
 if(NOT PJV_BUILD_TESTS)
@@ -15,32 +17,19 @@ function(pjv_add_test name label)
 endfunction()
 
 # Core behavior, portability, and schema validation
-set(pjv_behavior_groups api validation updates snapshots)
-if(PJV_BINARY_SNAPSHOT)
-    list(APPEND pjv_behavior_groups binary)
-endif()
+set(pjv_behavior_groups api validation updates snapshots binary)
 
 add_executable(pjv_tests core/test_pjv.c)
 target_link_libraries(pjv_tests PRIVATE pjv::pjv)
-if(PJV_REQUIRE_RELEASE_READ)
-    target_compile_definitions(pjv_tests PRIVATE PJV_REQUIRE_RELEASE_READ=1)
-endif()
 foreach(group IN LISTS pjv_behavior_groups)
     pjv_add_test("behavior.${group}" core pjv_tests "${group}")
 endforeach()
 
 pjv_add_library(pjv_portability_tests_lib)
+pjv_configure_device_conversion(pjv_portability_tests_lib)
 pjv_use_allocator(pjv_portability_tests_lib "${CMAKE_CURRENT_SOURCE_DIR}/core/test_allocator.h")
-target_compile_definitions(pjv_portability_tests_lib PRIVATE PJV_REQUIRE_RELEASE_READ=1)
 add_executable(pjv_portability_tests core/test_portability.c)
 target_link_libraries(pjv_portability_tests PRIVATE pjv_portability_tests_lib)
-if(NOT PJV_BINARY_SNAPSHOT)
-    target_sources(pjv_portability_tests PRIVATE "${pjv_source_dir}/third_party/parson/parson.c")
-    target_include_directories(pjv_portability_tests PRIVATE "${pjv_source_dir}/third_party/parson")
-    if(MSVC)
-        target_compile_definitions(pjv_portability_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-    endif()
-endif()
 pjv_add_test(portability core pjv_portability_tests)
 
 add_executable(pjv_schema_tests core/test_schema.c core/test_schema_def.c)
@@ -73,19 +62,28 @@ endif()
 
 if(TARGET pjv_bench)
     pjv_add_test(benchmark_smoke integration pjv_bench --smoke)
+    pjv_add_test(benchmark_commit_smoke integration pjv_bench --commit-only --smoke)
 endif()
 
-if(TARGET pjv_convert)
-    pjv_add_test(convert integration "${CMAKE_COMMAND}"
-        "-DPJV_CONVERT=$<TARGET_FILE:pjv_convert>"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_convert.cmake"
+function(pjv_add_integration_script name target)
+    set(command "$<TARGET_FILE:${target}>")
+    if(CMAKE_CROSSCOMPILING)
+        get_target_property(emulator ${target} CROSSCOMPILING_EMULATOR)
+        if(emulator)
+            list(PREPEND command ${emulator})
+        endif()
+    endif()
+    string(REPLACE ";" "\\;" command "${command}")
+    pjv_add_test("${name}" integration "${CMAKE_COMMAND}"
+        "-DPJV_COMMAND=${command}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_${name}.cmake"
     )
+endfunction()
+
+if(TARGET pjv_convert)
+    pjv_add_integration_script(convert pjv_convert)
 endif()
 
 if(TARGET pjv_demo)
-    pjv_add_test(demo integration "${CMAKE_COMMAND}"
-        "-DPJV_DEMO=$<TARGET_FILE:pjv_demo>"
-        "-DPJV_SNAPSHOT_EXT=${pjv_snapshot_extension}"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_demo.cmake"
-    )
+    pjv_add_integration_script(demo pjv_demo)
 endif()

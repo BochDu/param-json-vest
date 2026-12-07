@@ -39,7 +39,7 @@
         .default_value = { .type = PJV_STRING, .as = { .string = (value_) } } \
     }
 
-/* Use a uint8_t array (not a pointer) that stays valid until pjv_close. */
+/* Use a fixed-size uint8_t array (not a pointer or VLA) that stays valid until pjv_close. */
 #define PJV_PARAM_BYTES(group_, key_, length_, array_) \
     { \
         .key = { #group_, #key_ }, \

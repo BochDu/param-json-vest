@@ -1,5 +1,8 @@
 #include "pjv_snapshot_convert.h"
+
+#if PJV_HOST_CONVERTER || defined(PJV_BUILD_HOST_TOOL)
 #include "pjv_codec.h"
+#include "pjv_codec_json.h"
 #include "pjv_mem.h"
 
 static bool valid_format(pjv_snapshot_format format)
@@ -32,14 +35,9 @@ pjv_status pjv_snapshot_convert(pjv_snapshot_format source, pjv_snapshot_format 
         status = pjv_binary_decode(&file, input, input_size);
     }
     if (status == PJV_OK) {
-        char *data;
-        size_t size;
-        status = target == PJV_SNAPSHOT_BIN ? pjv_binary_encode(&file, &file.overrides, false, &data, &size)
-                                            : pjv_json_encode(&file, &file.overrides, false, &data, &size);
-        if (status == PJV_OK) {
-            *output = data;
-            *output_size = size;
-        }
+        status = target == PJV_SNAPSHOT_BIN
+            ? pjv_binary_encode(&file, &file.overrides, false, NULL, output, output_size)
+            : pjv_json_encode(&file, output, output_size);
     }
     pjv_state_release(&file);
     return status;
@@ -49,3 +47,4 @@ void pjv_snapshot_convert_free(char *output)
 {
     pjv_mem_free(output);
 }
+#endif

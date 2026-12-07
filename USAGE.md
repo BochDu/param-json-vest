@@ -57,7 +57,7 @@ PJV_SCHEMA(
 | `PJV_STRING` | NUL 结尾的 UTF-8 字符串 | 可为空串，不支持内嵌 NUL。 |
 | `PJV_BYTES` | `pjv_bytes`（字节指针和长度） | 每个参数指定固定长度，范围为 1 到 `PJV_MAX_BYTES_LENGTH`（65,535）字节；实际可保存的大小受快照格式和平台资源限制。保留所有字节，包括 NUL 和前导零。 |
 
-普通数值用 `PJV_ROW_NUMBER`，需要整数约束时用 `PJV_ROW_INTEGER`（手写表用 `PJV_PARAM_INTEGER`）。两者都是 `PJV_NUMBER`，用同一套数值读写接口；整数约束作用于 `double` 值。`3` 与 `3.0` 等价，`3.5` 会校验失败，不会被截断。这与 [JSON 快照元数据的精确整数校验](#快照与边界) 不同。
+普通数值用 `PJV_ROW_NUMBER`，需要整数约束时用 `PJV_ROW_INTEGER`（手写表用 `PJV_PARAM_INTEGER`）。两者都是 `PJV_NUMBER`，用同一套数值读写接口；整数约束作用于 `double` 值。`3` 与 `3.0` 等价，`3.5` 会校验失败，不会被截断。
 
 `PJV_ROW_INTEGER` 只接受从 −9,007,199,254,740,992 到 +9,007,199,254,740,992（即 −2⁵³ 到 +2⁵³，含端点）的整数。这个区间内的每个整数都能用 binary64 `double` 精确表示。内置默认值、新写入和快照中的默认值及显式值都要通过这项校验；`PJV_BOUNDS` 可以进一步缩小区间，`PJV_NO_BOUNDS` 不会取消这项限制。库校验的是转换后的 `double`，不能检测转换前已经发生的舍入。普通 `PJV_ROW_NUMBER` 不受此区间限制。
 
@@ -65,11 +65,11 @@ PJV_SCHEMA(
 
 字节读写统一用 `pjv_bytes`：`pjv_get_bytes(ctx, ref, &value)` 填充结构体，`pjv_write_bytes(ctx, ref, source, value)` 按值接收结构体，批量写入用 `pjv_value_bytes(value)` 构造条目。实际字节可用 `0xNN` 初始化，例如 `const uint8_t data[] = {0x00, 0xff};`，再用 `pjv_bytes value = { .data = data, .length = sizeof(data) };`。这是两个原始字节，不是字符串 `"0x00ff"`。
 
-部署时若在字节类型与其他类型之间切换，或更改固定长度，需要先迁移保存的默认值和显式值；不匹配的旧快照会被拒绝，不会自动改写。
+加载快照时，参数声明或保存的值涉及字节类型，就会按该键的参数声明校验类型和长度（若该键存在于参数表）。校验失败时，`pjv_open` 返回 `PJV_FORMAT_ERROR`，不改写快照。
 
-手写参数表可省略 `.default_value`，此时为 `PJV_NONE`；它只表示无默认值，不是可写入的参数类型，也不等价于快照中的 JSON `null`。内置默认值若存在，须匹配参数的类型和约束，否则 `pjv_open` 在读取快照前返回 `PJV_INVALID_ARGUMENT`。
+手写参数表可省略 `.default_value`，此时为 `PJV_NONE`；它只表示无默认值，不是可写入的参数类型，不能作为参数值保存。内置默认值若存在，须匹配参数的类型和约束，否则 `pjv_open` 在读取快照前返回 `PJV_INVALID_ARGUMENT`。
 
-为已有字段启用整数约束前，先备份并验证旧快照中的默认值和显式值。不符合现有整数、类型或范围约束时，`pjv_open` 返回 `PJV_FORMAT_ERROR`，不改写快照；仅更新 `default_id` 不能修复。普通字段的旧值不统一按当前参数表重验；更改类型或收紧普通数值范围时，不要依赖打开快照自动迁移旧值。
+快照中有整数约束的参数必须符合声明的类型、整数和范围约束，否则 `pjv_open` 返回 `PJV_FORMAT_ERROR`，不改写快照。对于不涉及字节类型、也没有整数约束的值，加载时检查快照格式，不按参数表重新校验类型和业务范围。
 
 ## 读取与维护
 
@@ -98,7 +98,7 @@ UUID 在检测时计算，不需要构建脚本，不写入快照，也不作为
 
 ### 同步与其他维护操作
 
-从参数表删键不会自动清掉快照中的旧显式值或门槛；旧显式值仍可读，但普通写入只接受当前参数表里的键。
+快照中未在参数表声明的键仍保留其显式值和门槛，显式值可读；普通写入只接受参数表中声明的键。
 
 | 操作 | 改动 |
 | --- | --- |
@@ -116,7 +116,7 @@ UUID 在检测时计算，不需要构建脚本，不写入快照，也不作为
 
 - **批次与来源**：来源须已登记，名称非空且唯一。非空批次的所有键必须指向同一文件，键非空且不重复；空批次只校验来源，不鉴权、不提交。
 - **受限文件**：基础检查后，每个非空批次做一次文件级鉴权。没有回调或鉴权未通过时拒绝整批。来源名不代表身份；受限文件不限制读取，也不加密快照。
-- **逐键校验**：目标须在参数表内，来源等级不低于该键门槛。值须类型匹配；数值须有限，并符合已配置的闭区间和整数约束。
+- **逐键校验**：目标须在参数表内，来源等级不低于该键门槛。值须匹配类型及[对应约束](#参数类型与校验)，包括数值范围、整数约束、UTF-8 和固定字节长度。
 - **维护权限**：同步默认值、恢复参数与重置门槛不鉴权，由应用限制调用。
 
 ## 存储回调与提交
@@ -125,8 +125,8 @@ UUID 在检测时计算，不需要构建脚本，不写入快照，也不作为
 
 | 回调 | 接入契约 |
 | --- | --- |
-| `read_all`（必需） | `PJV_OK` 时交付缓冲区供库只读使用。JSON 必须额外提供可读的 `data[size] == '\0'`，不计入 `size`；BIN 可能包含 NUL，不要求结尾 NUL。`PJV_NOT_FOUND` 表示快照缺失；其他错误向上传递。非 `PJV_OK` 时缓冲区仍由后端负责。 |
-| `release_read` | 每次 `read_all` 成功后释放一次，即使解码失败。省略时使用标准 `free()`，而不是库的 `PJV_FREE`；缓冲区须与标准 `free()` 兼容。启用 `PJV_REQUIRE_RELEASE_READ` 后，缺少此回调会使 `pjv_open` 在读快照前失败。 |
+| `read_all`（必需） | `PJV_OK` 时交付 BIN 缓冲区供库只读使用，允许包含 NUL，不要求结尾 NUL。`PJV_NOT_FOUND` 表示快照缺失；其他错误向上传递。非 `PJV_OK` 时缓冲区仍由后端负责。 |
+| `release_read` | 每次 `read_all` 成功后释放一次，即使解码失败。省略时使用标准 `free()`，而不是库的 `PJV_FREE`；缓冲区须与标准 `free()` 兼容。使用静态缓冲区、Flash 映射区或自定义分配器时，应提供与其所有权约定匹配的 `release_read`。 |
 | `replace_atomic`（必需） | 只在回调期间借用 `size` 个字节，不接管缓冲区；需要留存时由后端复制。返回失败必须保留原快照。 |
 
 有实际变更时，库先校验并在内存中准备新状态，再编码整份快照、调用 `replace_atomic`，仅在保存成功后更新句柄内的状态。单键变更也会重写整份快照；不支持跨文件事务。原子替换由后端提供，库不能替后端恢复被部分覆盖的快照。
@@ -145,50 +145,51 @@ UUID 在检测时计算，不需要构建脚本，不写入快照，也不作为
 | `PJV_VALIDATION_FAILED` | 读出的值和类型化接口不匹配，或写入值不符合参数类型、闭区间、整数或固定字节长度约束。 |
 | `PJV_FORMAT_ERROR` | 快照损坏、格式或版本不受支持、保存的整数或固定长度字节字段不合规，或数据超出目标编码范围。该状态不定位具体损坏位置。 |
 | `PJV_STORAGE_ERROR` | 存储后端报告读写失败。 |
-| `PJV_NO_MEMORY` | 分配失败，包括 JSON 解析时的内存不足；不能据此推断快照损坏。 |
+| `PJV_NO_MEMORY` | 分配失败；不能据此推断快照损坏。 |
 
-参数读取失败不修改值输出。校验、编码或保存失败不会提交新状态；转换失败不修改输出指针和长度。打开失败的句柄输出规则见[读取与维护](#读取与维护)。
+参数读取失败不修改值输出。校验、编码或保存失败不会提交新状态。打开失败的句柄输出规则见[读取与维护](#读取与维护)。
 
 ## 快照与边界
 
-快照保存 `default_id`、默认值、显式值和写入门槛。日常读写格式由构建选项决定，不根据文件名选择。
+设备持久化固定使用 BIN，不根据文件名选择格式。快照保存 `default_id`、默认值、显式值和写入门槛。
 
-- **BIN**：小端格式，校验版本、CRC32 和内部记录边界；CRC32 用于检测常见损坏，不用于身份验证或防篡改。任何包含 BIN 编解码器的构建都要求 `double` 为 binary64，浮点与整数采用相同的字节序。每份快照最多编码 65,535 个组，每组最多 65,535 个条目；`default_id`、组名、键名和字符串值各最多 65,535 字节。字符串值可以为空，标识符不可为空。
-- **JSON**：读写或转换要求 `LC_NUMERIC` 使用 `.` 作为小数点。`format` 和 `threshold` 按 JSON 数字文本精确校验为整数，接受 `1`、`1.0`、`1e0` 等等价写法；门槛范围为 0 到 4,294,967,295。普通参数数值先解析为 `double`，再按适用规则校验。JSON 没有快照校验和：如果内容损坏后仍是另一份合法快照，结构校验无法识别。
-
-BIN 和 JSON 都只读写版本 `1`，有无 `PJV_BYTES` 不影响版本。BIN 中字节值由独立类型标记、16 位小端长度和原始字节组成。JSON 中使用 `{"bytes":"00ff"}` 这样的十六进制对象，区别于普通字符串；如果整个 JSON 编码结果超过平台的 `INT_MAX` 字节，保存或转换会返回 `PJV_FORMAT_ERROR`。
+BIN 采用小端格式，校验版本、CRC32 和内部记录边界；CRC32 用于检测常见损坏，不用于身份验证或防篡改。任何包含 BIN 编解码器的构建都要求 `double` 为 binary64，浮点与整数采用相同的字节序。每份快照最多编码 65,535 个组，每组最多 65,535 个条目；`default_id`、组名、键名和字符串值各最多 65,535 字节。字符串值可以为空，标识符不可为空。字节值由独立类型标记、16 位小端长度和原始字节组成。
 
 长文本和大块二进制对象宜放在库外，参数只存放路径、资源 ID 或其他元数据。
 
-### 快照格式怎么选
-
-- **BIN**：默认格式，适合需要紧凑快照的设备，特别是以数值、布尔值和短字符串为主的参数表。启动耗时、保存耗时和峰值内存以目标设备实测为准。
-- **JSON**：适合需要直接查看快照、用通用文本工具排查问题的场景。CMake 配置使用 `-DPJV_BINARY_SNAPSHOT=OFF`；直接编译时，库和应用均定义 `PJV_BINARY_SNAPSHOT=0`。
-
-格式只影响快照加载和保存，不改变参数读写接口；相关选项见[构建选项与快照格式](README.md#构建选项与快照格式)。
-
 ## 快照转换
 
-[`pjv_snapshot_convert`](include/pjv_snapshot_convert.h) 转换一份完整快照，源格式和目标格式必须不同。主机和设备共用转换实现，使用方式分别见[主机端迁移快照](README.md#主机端迁移快照)和[设备端转换快照](README.md#设备端转换快照)。
+### 设备端内存接口
 
-- **输入**：调用方提供原始快照字节和准确长度，转换器不修改输入。与 `read_all` 不同，给转换 API 的 JSON 不需要尾部 NUL，长度也不包含 NUL。输入不是整块 Flash、固件镜像或带外层存储头的缓冲区。
-- **输出**：只在 `PJV_OK` 时交付结果。JSON 输出带 NUL，但 `output_size` 不计它；BIN 输出按长度使用。用 `pjv_snapshot_convert_free` 释放结果，不直接调用 `free()`。失败时输出指针和长度均不变。
+1. 按[编译期配置](README.md#编译期配置)将 `PJV_HOST_CONVERTER` 设为 `1` 并重新构建。链接 `pjv::pjv` 的 CMake 应用会继承 `src/convert/` 头文件搜索路径；手动构建见[移植说明](README.md#不使用-cmake-的移植)。
+2. 包含 [`pjv_snapshot_convert.h`](src/convert/pjv_snapshot_convert.h)，调用 `pjv_snapshot_convert(source, target, input, input_size, &output, &output_size)`。源格式和目标格式分别用 `PJV_SNAPSHOT_JSON` 或 `PJV_SNAPSHOT_BIN` 指定；输入是一份完整快照的内存缓冲区。
+3. 成功后用 `pjv_snapshot_convert_free(output)` 释放结果，不要直接调用 `free()`。失败时，`output` 和 `output_size` 保持不变。
+
+JSON 输入不要求末尾 NUL；JSON 输出带末尾 NUL，长度不计终止符。转换不读写存储；`pjv_open` 仍只加载 BIN。转换需要临时状态和缓冲区，资源受限的设备可保持默认关闭。
+
+### 主机命令行工具
+
+`pjv_convert` 与设备内存接口共用 C 编解码实现。直接传入 `.json` 或 `.bin` 路径，可选传入输出路径，见[主机端快照转换](README.md#主机端快照转换)。输入文件必须是一份完整快照，不能是整块 Flash、固件镜像或带外层存储头的备份。输出路径必须不存在，以工具成功退出为准。
+
+### 共用的格式和校验规则
+
 - **保留内容**：保留 `default_id`、默认值、显式值和有效写入门槛，包括只有非零门槛的记录。不保留 JSON 的原始排版或数字写法；例如，结果可省略零门槛。
-- **校验范围**：转换器检查源快照格式以及数据能否用目标格式表示，不按设备参数表校验。合法 JSON 也可能超出 BIN 上限；转换成功也不保证目标固件能加载，例如目标参数表可能新增了整数约束。切换前用目标配置调用 `pjv_open` 验证结果。
+- **校验范围**：检查源快照格式以及数据能否用目标格式表示，不按设备参数表校验。合法 JSON 也可能超出 BIN 上限；转换成功也不保证目标固件能加载。安装前用目标参数表调用 `pjv_open`，并让验证配置的 `.path` 或 `read_all` 指向待安装的 BIN。只有实际读到候选文件并加载成功才算通过；缺失后回退到内置默认值不算通过。
+- **JSON 约束**：`format` 和 `threshold` 必须是整数，接受 `1`、`1.0`、`1e0` 等等价写法；门槛范围为 0 到 4,294,967,295。普通参数数值解析为 binary64，固定字节值使用 `{"bytes":"00ff"}`，不使用 `null` 表示无默认值。JSON 无校验和。
+- **数值环境**：`LC_NUMERIC` 须使用 `.` 作为小数点；平台定义 `FE_TONEAREST` 时，舍入模式也须为 `FE_TONEAREST`。不符合要求时，转换返回 `PJV_FORMAT_ERROR`，不会改变这些设置。JSON 编码结果超过 `INT_MAX` 字节时转换失败。
 
 转换不负责替换线上快照、切换路径或编排启动、OTA 和回滚，也不能代替带校验与鉴权的参数写入接口。
 
 ## 运行性能基准
 
-[`pjv_bench`](tests/benchmarks/bench_pjv.c) 使用合成参数和内存存储回调，输出各项操作的耗时中位数，不包含真实存储 I/O。用同一生成器和场景分别运行两种格式（以下为单配置生成器）：
+[`pjv_bench`](tests/benchmarks/bench_pjv.c) 使用合成参数和内存存储回调，输出各项操作的耗时中位数，不包含真实存储 I/O。以下用单配置生成器运行 16 参数场景：
 
 ```sh
-cmake -S . -B build-bench-json -DCMAKE_BUILD_TYPE=Release -DPJV_BUILD_TESTS=OFF -DPJV_BUILD_BENCHMARKS=ON -DPJV_BINARY_SNAPSHOT=OFF
-cmake -S . -B build-bench-bin -DCMAKE_BUILD_TYPE=Release -DPJV_BUILD_TESTS=OFF -DPJV_BUILD_BENCHMARKS=ON -DPJV_BINARY_SNAPSHOT=ON
-cmake --build build-bench-json --target pjv_bench
-cmake --build build-bench-bin --target pjv_bench
-./build-bench-json/tests/pjv_bench large-numeric
-./build-bench-bin/tests/pjv_bench large-numeric
+cmake -S . -B build-bench -DCMAKE_BUILD_TYPE=Release -DPJV_BUILD_TESTS=OFF -DPJV_BUILD_BENCHMARKS=ON
+cmake --build build-bench --target pjv_bench
+./build-bench/tests/pjv_bench small-mixed
 ```
 
-不传场景名时运行全部场景；长字符串可单独运行 `long-utf8`。Windows 可执行文件名为 `pjv_bench.exe`；多配置生成器在构建命令中加 `--config Release`，在 `tests/Release/` 下运行。对设备启动或写入延迟有预算时，请用实际参数和目标设备的存储回调测量。
+不传场景名时运行全部场景；长字符串可单独运行 `long-utf8`。Windows 可执行文件名为 `pjv_bench.exe`；多配置生成器在构建命令中加 `--config Release`，在 `tests/Release/` 下运行。
+
+只测库内提交成本时运行 `./build-bench/tests/pjv_bench --commit-only medium-mixed`。该模式预先填满覆盖表，再交替写入两组值，分别测单项、部分批次和整批变更。写回调只记录提交次数和字节数，不复制、不落盘。输出包含耗时中位数、两次交替提交中的最大库堆占用、最大成功分配次数和最大 BIN 字节数。堆统计包含已有库状态，不含测试数据、分配器开销或栈；计时包含测试分配器的计数开销。

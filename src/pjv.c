@@ -9,7 +9,7 @@
 
 struct pjv {
     const pjv_config *config;
-    pjv_file_state *files;
+    pjv_file_state files[];
 };
 
 static const char *file_name(const pjv_file_config *file)
@@ -17,20 +17,29 @@ static const char *file_name(const pjv_file_config *file)
     return file->name ? file->name : file->path;
 }
 
-static pjv_status lookup_file(const pjv *ctx, const char *name, pjv_file_state **out)
+static pjv_status lookup_file_index(const pjv *ctx, const char *name, size_t *out)
 {
     if (!ctx || !pjv_has_text(name)) {
         return PJV_INVALID_ARGUMENT;
     }
     for (size_t i = 0; i < ctx->config->file_list.count; ++i) {
-        pjv_file_state *file = &ctx->files[i];
-        const char *configured_name = file_name(file->config);
+        const char *configured_name = file_name(ctx->files[i].config);
         if (name == configured_name || !strcmp(name, configured_name)) {
-            *out = file;
+            *out = i;
             return PJV_OK;
         }
     }
     return PJV_NOT_FOUND;
+}
+
+static pjv_status lookup_file(pjv *ctx, const char *name, pjv_file_state **out)
+{
+    size_t index;
+    pjv_status status = lookup_file_index(ctx, name, &index);
+    if (status == PJV_OK) {
+        *out = &ctx->files[index];
+    }
+    return status;
 }
 
 /* Handle lifetime */
@@ -42,11 +51,6 @@ static bool valid_config(const pjv_config *config)
         (config->source_list.count && !config->source_list.ptr)) {
         return false;
     }
-#if defined(PJV_REQUIRE_RELEASE_READ) && PJV_REQUIRE_RELEASE_READ
-    if (!config->storage.release_read) {
-        return false;
-    }
-#endif
     for (size_t i = 0; i < config->source_list.count; ++i) {
         const char *name = config->source_list.ptr[i].name;
         if (!pjv_has_text(name)) {
@@ -96,14 +100,12 @@ pjv_status pjv_open(const pjv_config *config, pjv **out)
     if (!valid_config(config)) {
         return PJV_INVALID_ARGUMENT;
     }
-    pjv *ctx = pjv_mem_alloc(sizeof(*ctx));
-    if (!ctx) {
+    const size_t file_count = config->file_list.count;
+    if (file_count > (SIZE_MAX - sizeof(pjv)) / sizeof(pjv_file_state)) {
         return PJV_NO_MEMORY;
     }
-    const size_t file_count = config->file_list.count;
-    ctx->files = pjv_alloc_array(file_count, sizeof(*ctx->files));
-    if (!ctx->files) {
-        pjv_mem_free(ctx);
+    pjv *ctx = pjv_mem_alloc(sizeof(*ctx) + file_count * sizeof(pjv_file_state));
+    if (!ctx) {
         return PJV_NO_MEMORY;
     }
     for (size_t i = 0; i < file_count; ++i) {
@@ -127,7 +129,6 @@ void pjv_close(pjv *ctx)
     for (size_t i = 0; i < ctx->config->file_list.count; ++i) {
         pjv_state_release(&ctx->files[i]);
     }
-    pjv_mem_free(ctx->files);
     pjv_mem_free(ctx);
 }
 
@@ -138,9 +139,9 @@ pjv_status pjv_get(const pjv *ctx, pjv_ref ref, pjv_value *out)
     if (!out || !pjv_has_key(ref.key)) {
         return PJV_INVALID_ARGUMENT;
     }
-    pjv_file_state *file;
-    pjv_status status = lookup_file(ctx, ref.file, &file);
-    return status == PJV_OK ? pjv_state_get(file, ref.key, out) : status;
+    size_t index;
+    pjv_status status = lookup_file_index(ctx, ref.file, &index);
+    return status == PJV_OK ? pjv_state_get(&ctx->files[index], ref.key, out) : status;
 }
 
 static pjv_status get_typed(const pjv *ctx, pjv_ref ref, pjv_type type, pjv_value *value)
@@ -214,31 +215,21 @@ static const pjv_source *find_source(const pjv_config *config, const char *name)
     return NULL;
 }
 
-static pjv_status collect_write_entries(const char *name, const pjv_entry *entries,
-                                        size_t count, pjv_record *edits)
+static pjv_status check_write_entries(const char *name, const pjv_entry *entries,
+                                      size_t count, bool *sorted)
 {
-    bool sorted = true;
+    *sorted = true;
     for (size_t i = 0; i < count; ++i) {
         const pjv_ref ref = entries[i].ref;
-        pjv_key key = ref.key;
-        if (!pjv_has_key(key) || (ref.file != name && (!ref.file || strcmp(ref.file, name)))) {
+        if (!pjv_has_key(ref.key) || (ref.file != name && (!ref.file || strcmp(ref.file, name)))) {
             return PJV_INVALID_ARGUMENT;
         }
-        if (i && sorted) {
-            int cmp = pjv_key_compare(edits[i - 1].key, key);
+        if (i && *sorted) {
+            int cmp = pjv_key_compare(entries[i - 1].ref.key, ref.key);
             if (!cmp) {
                 return PJV_INVALID_ARGUMENT;
             }
-            sorted = cmp < 0;
-        }
-        edits[i] = (pjv_record){ .key = key, .value = entries[i].value };
-    }
-    if (!sorted) {
-        qsort(edits, count, sizeof(*edits), pjv_record_compare);
-        for (size_t i = 1; i < count; ++i) {
-            if (!pjv_key_compare(edits[i - 1].key, edits[i].key)) {
-                return PJV_INVALID_ARGUMENT;
-            }
+            *sorted = cmp < 0;
         }
     }
     return PJV_OK;
@@ -264,72 +255,79 @@ static pjv_status validate_write_value(const pjv_param *param, const pjv_value *
     return pjv_param_value_matches(param, value) ? PJV_OK : PJV_VALIDATION_FAILED;
 }
 
-static const pjv_param *advance_param(const pjv_file_state *file, pjv_key key, size_t *pos)
+static pjv_status prepare_write(const pjv_file_state *file, uint32_t write_level,
+                                pjv_record *edit, bool *changed)
 {
-    while (*pos < file->config->param_count) {
-        const pjv_param *param = pjv_state_param_at(file, *pos);
-        int cmp = pjv_key_compare(param->key, key);
-        if (cmp > 0) {
-            break;
-        }
-        ++*pos;
-        if (!cmp) {
-            return param;
-        }
+    const pjv_param *param = pjv_state_find_param(file, edit->key);
+    if (!param) {
+        return PJV_NOT_FOUND;
     }
-    return NULL;
+    const pjv_record *previous = pjv_table_find(&file->overrides, param->key);
+    if (previous && write_level < previous->write_threshold) {
+        return PJV_DENIED;
+    }
+    /* A byte-for-byte match with a stored string is already valid UTF-8. */
+    bool is_string = edit->value.type == PJV_STRING;
+    bool same_string = is_string && edit->value.as.string && previous &&
+                       pjv_value_equal(&edit->value, &previous->value);
+    pjv_status status = validate_write_value(param, &edit->value, same_string);
+    if (status != PJV_OK) {
+        return status;
+    }
+    edit->key = param->key;
+    edit->write_threshold = write_level;
+    *changed = !previous || write_level != previous->write_threshold ||
+               (is_string ? !same_string : !pjv_value_equal(&edit->value, &previous->value));
+    return PJV_OK;
 }
 
-static const pjv_record *advance_override(const pjv_table *table, pjv_key key, size_t *pos)
+static pjv_status write_sorted(const pjv_storage *storage, pjv_file_state *file,
+                               uint32_t level, const pjv_entry *entries, size_t count)
 {
-    while (*pos < table->count) {
-        const pjv_record *row = &table->items[*pos];
-        int cmp = pjv_key_compare(row->key, key);
-        if (cmp > 0) {
-            break;
-        }
-        ++*pos;
-        if (!cmp) {
-            return row;
-        }
-    }
-    return NULL;
-}
-
-static pjv_status prepare_writes(const pjv_file_state *file, uint32_t write_level,
-                                 pjv_record *edits, size_t count, bool *changed)
-{
-    /* Scan dense batches in sorted order; keep binary search for sparse writes. */
-    bool scan_params = count > 1 && count > file->config->param_count / 4;
-    bool scan_overrides = count > 1 && count > file->overrides.count / 4;
-    size_t param_pos = 0, override_pos = 0;
+    pjv_record single;
+    size_t changed_count = 0;
     for (size_t i = 0; i < count; ++i) {
-        pjv_record *edit = &edits[i];
-        const pjv_param *param = scan_params ? advance_param(file, edit->key, &param_pos) :
-                                 pjv_state_find_param(file, edit->key);
-        if (!param) {
-            return PJV_NOT_FOUND;
-        }
-        const pjv_record *previous = scan_overrides ?
-            advance_override(&file->overrides, param->key, &override_pos) :
-            pjv_table_find(&file->overrides, param->key);
-        if (previous && write_level < previous->write_threshold) {
-            return PJV_DENIED;
-        }
-        /* A byte-for-byte match with a stored string is already valid UTF-8. */
-        bool is_string = edit->value.type == PJV_STRING;
-        bool same_string = is_string && edit->value.as.string && previous &&
-                           pjv_value_equal(&edit->value, &previous->value);
-        pjv_status status = validate_write_value(param, &edit->value, same_string);
+        bool changed;
+        pjv_record edit = { .key = entries[i].ref.key, .value = entries[i].value };
+        pjv_status status = prepare_write(file, level, &edit, &changed);
         if (status != PJV_OK) {
             return status;
         }
-        edit->key = param->key;
-        edit->write_threshold = write_level;
-        *changed = *changed || !previous || write_level != previous->write_threshold ||
-                   (is_string ? !same_string : !pjv_value_equal(&edit->value, &previous->value));
+        if (changed && ++changed_count == 1) {
+            single = edit;
+        }
     }
-    return PJV_OK;
+    if (!changed_count) {
+        return PJV_OK;
+    }
+    if (changed_count == 1) {
+        return pjv_store_apply(storage, file, &single, 1);
+    }
+
+    /* Inputs are stable for the entire call; only materialize changed rows. */
+    pjv_record *edits = pjv_alloc_array(changed_count, sizeof(*edits));
+    if (!edits) {
+        return PJV_NO_MEMORY;
+    }
+    size_t next = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const pjv_entry *entry = &entries[i];
+        if (changed_count != count) {
+            const pjv_record *previous = pjv_table_find(&file->overrides, entry->ref.key);
+            if (previous && previous->write_threshold == level &&
+                pjv_value_equal(&entry->value, &previous->value)) {
+                continue;
+            }
+        }
+        /* Validated unique keys covering the whole file match the parameter order. */
+        const pjv_param *param = count == file->config->param_count ? pjv_state_param_at(file, i) :
+                                pjv_state_find_param(file, entry->ref.key);
+        edits[next++] = (pjv_record){ .key = param->key, .value = entry->value,
+                                      .write_threshold = level };
+    }
+    pjv_status status = pjv_store_apply(storage, file, edits, next);
+    pjv_mem_free(edits);
+    return status;
 }
 
 pjv_status pjv_write_batch(pjv *ctx, const char *source, const pjv_entry *entries, size_t count)
@@ -350,25 +348,48 @@ pjv_status pjv_write_batch(pjv *ctx, const char *source, const pjv_entry *entrie
     if (status != PJV_OK) {
         return status;
     }
-    pjv_record single;
-    pjv_record *edits = count == 1 ? &single : pjv_alloc_array(count, sizeof(*edits));
+    if (count > SIZE_MAX / sizeof(pjv_record)) {
+        return PJV_NO_MEMORY;
+    }
+    bool sorted;
+    status = check_write_entries(name, entries, count, &sorted);
+    if (status != PJV_OK) {
+        return status;
+    }
+    const pjv_config *config = ctx->config;
+    if (sorted) {
+        status = authorize_file_write(config, file->config, writer);
+        return status == PJV_OK ?
+               write_sorted(&config->storage, file, writer->level, entries, count) : status;
+    }
+
+    pjv_record *edits = pjv_alloc_array(count, sizeof(*edits));
     if (!edits) {
         return PJV_NO_MEMORY;
     }
-    status = collect_write_entries(name, entries, count, edits);
-    if (status == PJV_OK) {
-        status = authorize_file_write(ctx->config, file->config, writer);
+    for (size_t i = 0; i < count; ++i) {
+        edits[i] = (pjv_record){ .key = entries[i].ref.key, .value = entries[i].value };
     }
-    bool changed = false;
-    if (status == PJV_OK) {
-        status = prepare_writes(file, writer->level, edits, count, &changed);
+    pjv_sort(edits, count, sizeof(*edits), pjv_record_compare);
+    for (size_t i = 1; i < count; ++i) {
+        if (!pjv_key_compare(edits[i - 1].key, edits[i].key)) {
+            pjv_mem_free(edits);
+            return PJV_INVALID_ARGUMENT;
+        }
     }
-    if (status == PJV_OK && changed) {
-        status = pjv_store_apply(&ctx->config->storage, file, edits, count);
+    status = authorize_file_write(config, file->config, writer);
+    size_t next = 0;
+    for (size_t i = 0; status == PJV_OK && i < count; ++i) {
+        bool changed;
+        status = prepare_write(file, writer->level, &edits[i], &changed);
+        if (status == PJV_OK && changed) {
+            edits[next++] = edits[i];
+        }
     }
-    if (edits != &single) {
-        pjv_mem_free(edits);
+    if (status == PJV_OK && next) {
+        status = pjv_store_apply(&config->storage, file, edits, next);
     }
+    pjv_mem_free(edits);
     return status;
 }
 
@@ -420,10 +441,15 @@ pjv_status pjv_write_bytes(pjv *ctx, pjv_ref ref, const char *source, pjv_bytes 
 
 /* File maintenance */
 
-static pjv_status lookup_snapshot(const pjv *ctx, const char *name, pjv_file_state **file)
+static pjv_status lookup_snapshot(const pjv *ctx, const char *name, const pjv_file_state **file)
 {
-    pjv_status status = lookup_file(ctx, name, file);
-    return status == PJV_OK && !(*file)->present ? PJV_NO_VALUE : status;
+    size_t index;
+    pjv_status status = lookup_file_index(ctx, name, &index);
+    if (status != PJV_OK) {
+        return status;
+    }
+    *file = &ctx->files[index];
+    return (*file)->present ? PJV_OK : PJV_NO_VALUE;
 }
 
 pjv_status pjv_default_id_changed(const pjv *ctx, const char *name, bool *changed)
@@ -431,7 +457,7 @@ pjv_status pjv_default_id_changed(const pjv *ctx, const char *name, bool *change
     if (!changed) {
         return PJV_INVALID_ARGUMENT;
     }
-    pjv_file_state *file;
+    const pjv_file_state *file;
     pjv_status status = lookup_snapshot(ctx, name, &file);
     if (status == PJV_OK) {
         *changed = file->disk_default_id && strcmp(file->disk_default_id, file->config->default_id);
@@ -462,7 +488,7 @@ pjv_status pjv_default_uuid_changed(const pjv *ctx, const char *name, bool *chan
     if (!changed) {
         return PJV_INVALID_ARGUMENT;
     }
-    pjv_file_state *file;
+    const pjv_file_state *file;
     pjv_status status = lookup_snapshot(ctx, name, &file);
     if (status != PJV_OK) {
         return status;

@@ -1,5 +1,6 @@
 #include "pjv_schema.h"
 #include "test_check.h"
+#include "../core/test_allocator.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +9,39 @@
 
 static const char file_name[] = "parameters";
 static const pjv_source source = PJV_SOURCE_INIT(benchmark, 5);
+
+static size_t live_bytes, peak_bytes, allocation_count;
+
+typedef union {
+    max_align_t align;
+    size_t size;
+} allocation_header;
+
+void *pjv_test_alloc(size_t size)
+{
+    if (size > SIZE_MAX - sizeof(allocation_header) || size > SIZE_MAX - live_bytes) {
+        return NULL;
+    }
+    allocation_header *header = malloc(sizeof(*header) + size);
+    if (!header) {
+        return NULL;
+    }
+    header->size = size;
+    live_bytes += size;
+    if (live_bytes > peak_bytes) {
+        peak_bytes = live_bytes;
+    }
+    ++allocation_count;
+    return header + 1;
+}
+
+void pjv_test_free(void *ptr)
+{
+    allocation_header *header = (allocation_header *)ptr - 1;
+    CHECK(live_bytes >= header->size);
+    live_bytes -= header->size;
+    free(header);
+}
 
 typedef struct {
     char *data;
@@ -18,7 +52,7 @@ static pjv_status read_ram(void *user, const char *path, char **data, size_t *si
 {
     ram_store *store = user;
     (void)path;
-    if (!store->size) {
+    if (!store->data) {
         return PJV_NOT_FOUND;
     }
     *data = store->data;
@@ -55,6 +89,16 @@ static pjv_status replace_ram(void *user, const char *path, const char *data, si
     return PJV_OK;
 }
 
+static pjv_status record_commit(void *user, const char *path, const char *data, size_t size)
+{
+    ram_store *store = user;
+    (void)path;
+    CHECK(data && size);
+    store->size = size;
+    ++store->commits;
+    return PJV_OK;
+}
+
 typedef enum { MIXED, NUMERIC, LONG_STRINGS } value_mix;
 
 typedef struct {
@@ -77,12 +121,17 @@ static pjv_value value_for(pjv_type type, size_t index, unsigned version, value_
     };
     pjv_value value = { .type = type };
     switch (type) {
-    case PJV_BOOL: value.as.boolean = version == 2; break;
-    case PJV_NUMBER: value.as.number = (double)index + (double)(version + 1) / 8.0; break;
+    case PJV_BOOL:
+        value.as.boolean = version == 2;
+        break;
+    case PJV_NUMBER:
+        value.as.number = (double)index + (double)(version + 1) / 8.0;
+        break;
     case PJV_STRING:
         value.as.string = mix == LONG_STRINGS ? long_values[version] : short_values[version];
         break;
-    default: break;
+    default:
+        break;
     }
     return value;
 }
@@ -207,7 +256,39 @@ static void seed(fixture *f, size_t count)
     f->variant = 0;
 }
 
-static void run_scenario(const scenario *spec, bool smoke)
+static void benchmark_commit(const scenario *spec, fixture *f, const char *name, size_t items)
+{
+    size_t peak = 0, allocations = 0, bytes = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        peak_bytes = live_bytes;
+        allocation_count = 0;
+        (void)sample(f, WRITE_CHANGED, items, 1);
+        if (peak_bytes > peak) {
+            peak = peak_bytes;
+        }
+        if (allocation_count > allocations) {
+            allocations = allocation_count;
+        }
+        if (f->store.size > bytes) {
+            bytes = f->store.size;
+        }
+    }
+    if (!f->smoke) {
+        size_t iterations = 2;
+        while (sample(f, WRITE_CHANGED, items, iterations) < 20e6 && iterations < (1u << 20)) {
+            iterations *= 2;
+        }
+        double elapsed[7];
+        for (size_t i = 0; i < PJV_ARRAY_COUNT(elapsed); ++i) {
+            elapsed[i] = sample(f, WRITE_CHANGED, items, iterations) / (double)iterations;
+        }
+        qsort(elapsed, PJV_ARRAY_COUNT(elapsed), sizeof(*elapsed), compare_times);
+        printf("%s,%zu,%s,%zu,%zu,%.2f,%zu,%zu,%zu\n", spec->name, spec->count, name,
+               items, iterations, elapsed[PJV_ARRAY_COUNT(elapsed) / 2], peak, allocations, bytes);
+    }
+}
+
+static void run_scenario(const scenario *spec, bool smoke, bool commit_only)
 {
     static const pjv_bounds bounds = { -10000.0, 10000.0 };
     size_t count = spec->count;
@@ -250,38 +331,48 @@ static void run_scenario(const scenario *spec, bool smoke)
     f.config = (pjv_config){
         .file_list = { .ptr = &file, .count = 1 },
         .source_list = { .ptr = &source, .count = 1 },
-        .storage = { .user = &f.store, .read_all = read_ram, .replace_atomic = replace_ram, .release_read = release_ram }
+        .storage = { .user = &f.store, .read_all = read_ram,
+                     .replace_atomic = commit_only ? record_commit : replace_ram, .release_read = release_ram }
     };
 
-    benchmark(spec, &f, "open-missing", OPEN_CLOSE, 0);
-    pjv *main_ctx = f.ctx = open_config(&f.config);
-    benchmark(spec, &f, "get-builtin", GET_DEFAULT, 1);
-    CHECK(pjv_sync_defaults(main_ctx, file_name) == PJV_OK && f.store.commits == 1);
-    benchmark(spec, &f, "sync-matching", SYNC_MATCH, 0);
-    benchmark(spec, &f, "open-matching", OPEN_CLOSE, 0);
-    pjv_file_config upgraded = file;
-    upgraded.default_id = "benchmark-v2";
-    pjv_config newer = f.config;
-    newer.file_list.ptr = &upgraded;
-    f.ctx = open_config(&newer);
-    benchmark(spec, &f, "get-saved-default", GET_DEFAULT, 1);
-    benchmark(spec, &f, "get-missing", GET_MISSING, 1);
-    pjv_close(f.ctx);
-    f.ctx = main_ctx;
+    if (commit_only) {
+        f.ctx = open_config(&f.config);
+        seed(&f, count);
+        benchmark_commit(spec, &f, "commit-changed-1", 1);
+        benchmark_commit(spec, &f, "commit-changed-batch", batch);
+        benchmark_commit(spec, &f, "commit-changed-all", count);
+        pjv_close(f.ctx);
+    } else {
+        benchmark(spec, &f, "open-missing", OPEN_CLOSE, 0);
+        pjv *main_ctx = f.ctx = open_config(&f.config);
+        benchmark(spec, &f, "get-builtin", GET_DEFAULT, 1);
+        CHECK(pjv_sync_defaults(main_ctx, file_name) == PJV_OK && f.store.commits == 1);
+        benchmark(spec, &f, "sync-matching", SYNC_MATCH, 0);
+        benchmark(spec, &f, "open-matching", OPEN_CLOSE, 0);
+        pjv_file_config upgraded = file;
+        upgraded.default_id = "benchmark-v2";
+        pjv_config newer = f.config;
+        newer.file_list.ptr = &upgraded;
+        f.ctx = open_config(&newer);
+        benchmark(spec, &f, "get-saved-default", GET_DEFAULT, 1);
+        benchmark(spec, &f, "get-missing", GET_MISSING, 1);
+        pjv_close(f.ctx);
+        f.ctx = main_ctx;
 
-    seed(&f, 1);
-    benchmark(spec, &f, "write-same-1", WRITE_SAME, 1);
-    benchmark(spec, &f, "write-changed-1", WRITE_CHANGED, 1);
-    seed(&f, batch);
-    benchmark(spec, &f, "write-changed-batch", WRITE_CHANGED, batch);
-    seed(&f, count);
-    benchmark(spec, &f, "write-same-all", WRITE_SAME, count);
-    benchmark(spec, &f, "write-changed-all", WRITE_CHANGED, count);
-    benchmark(spec, &f, "get-override", GET_OVERRIDE, 1);
-    benchmark(spec, &f, "revert-keep-all", REVERT_KEEP, count);
-    benchmark(spec, &f, "open-overrides", OPEN_CLOSE, 0);
-
-    pjv_close(f.ctx);
+        seed(&f, 1);
+        benchmark(spec, &f, "write-same-1", WRITE_SAME, 1);
+        benchmark(spec, &f, "write-changed-1", WRITE_CHANGED, 1);
+        seed(&f, batch);
+        benchmark(spec, &f, "write-changed-batch", WRITE_CHANGED, batch);
+        seed(&f, count);
+        benchmark(spec, &f, "write-same-all", WRITE_SAME, count);
+        benchmark(spec, &f, "write-changed-all", WRITE_CHANGED, count);
+        benchmark(spec, &f, "get-override", GET_OVERRIDE, 1);
+        benchmark(spec, &f, "revert-keep-all", REVERT_KEEP, count);
+        benchmark(spec, &f, "open-overrides", OPEN_CLOSE, 0);
+        pjv_close(f.ctx);
+    }
+    CHECK(!live_bytes);
     free(f.store.data);
     free(f.updates[1]);
     free(f.updates[0]);
@@ -300,18 +391,22 @@ int main(int argc, char **argv)
         { "large-mixed-unsorted", 4096, 32, MIXED, true },
         { "long-utf8", 1024, 64, LONG_STRINGS, false }
     };
-    if (argc > 2) {
-        fprintf(stderr, "Usage: %s [scenario | --smoke]\n", argv[0]);
+    const bool commit_only = argc > 1 && !strcmp(argv[1], "--commit-only");
+    const int first = commit_only ? 2 : 1;
+    if (argc > first + 1) {
+        fprintf(stderr, "Usage: %s [--commit-only] [scenario | --smoke]\n", argv[0]);
         return EXIT_FAILURE;
     }
-    const bool smoke = argc == 2 && !strcmp(argv[1], "--smoke");
-    const char *selected = argc == 2 && !smoke ? argv[1] : NULL;
+    const bool smoke = argc > first && !strcmp(argv[first], "--smoke");
+    const char *selected = argc > first && !smoke ? argv[first] : NULL;
     if (!smoke) {
-        puts("scenario,parameters,operation,items,iterations,median_ns_per_call");
+        puts(commit_only ? "scenario,parameters,operation,items,iterations,median_ns_per_call,"
+                           "peak_library_heap_bytes,allocation_count,snapshot_bytes_max" :
+                           "scenario,parameters,operation,items,iterations,median_ns_per_call");
     }
     for (size_t i = 0; i < PJV_ARRAY_COUNT(scenarios); ++i) {
         if (!selected || !strcmp(selected, scenarios[i].name)) {
-            run_scenario(&scenarios[i], smoke);
+            run_scenario(&scenarios[i], smoke, commit_only);
             if (selected) {
                 return EXIT_SUCCESS;
             }

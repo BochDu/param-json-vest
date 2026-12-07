@@ -1,6 +1,10 @@
 #include "pjv_schema.h"
 #include "test_check.h"
 
+#if PJV_HOST_CONVERTER
+#include "pjv_snapshot_convert.h"
+#endif
+
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -8,8 +12,8 @@
 #include <string.h>
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
-#define APP "app.json"
-#define FACTORY "factory.json"
+#define APP "app.bin"
+#define FACTORY "factory.bin"
 
 static const pjv_key VOLUME = { "audio", "volume" };
 static const pjv_key TITLE = { "audio", "title" };
@@ -71,15 +75,10 @@ static void put_bytes(store *db, size_t i, const char *bytes, size_t size)
     db->sizes[i] = bytes ? size : 0;
 }
 
-static void put(store *db, size_t i, const char *json)
-{
-    put_bytes(db, i, json, json ? strlen(json) : 0);
-}
-
 static void dispose(store *db)
 {
-    put(db, 0, NULL);
-    put(db, 1, NULL);
+    put_bytes(db, 0, NULL, 0);
+    put_bytes(db, 1, NULL, 0);
 }
 
 static pjv_status read_memory(void *user, const char *path, char **data, size_t *size)
@@ -295,100 +294,6 @@ static void test_revert_and_reset_threshold(void)
     pjv_close(ctx);
     dispose(&db);
 }
-
-#if !PJV_BINARY_SNAPSHOT
-static void test_default_replacement(void)
-{
-    static const char old_snapshot[] =
-        "{\"format\":1,\"default_id\":\"old\",\"groups\":{"
-        "\"audio\":{\"removed\":{\"default\":1},\"volume\":{\"default\":2,\"threshold\":9},"
-        "\"legacy\":{\"default\":\"old\",\"explicit\":\"retained\",\"threshold\":5}}}}";
-    store db = {0};
-    put(&db, 0, old_snapshot);
-    pjv_config cfg = config_for(&db, 1);
-    pjv *ctx = open_config(&cfg);
-    const pjv_key removed = { "audio", "removed" };
-    const pjv_key legacy = { "audio", "legacy" };
-    number_is(ctx, APP, VOLUME, 2);
-    number_is(ctx, APP, removed, 1);
-    pjv_value out;
-    EXPECT(pjv_get(ctx, (pjv_ref){ APP, TITLE }, &out), PJV_NO_VALUE);
-    EXPECT(set_number(ctx, APP, VOLUME, "worker", 3), PJV_DENIED);
-    EXPECT(pjv_get(ctx, (pjv_ref){ APP, DIAL }, &out), PJV_NO_VALUE);
-    db.fail_write = true;
-    EXPECT(pjv_sync_defaults(ctx, APP), PJV_STORAGE_ERROR);
-    CHECK(!strcmp(db.data[0], old_snapshot));
-    number_is(ctx, APP, VOLUME, 2);
-    db.fail_write = false;
-    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
-    CHECK(db.writes[0] == 1);
-    number_is(ctx, APP, VOLUME, 5);
-    number_is(ctx, APP, DIAL, 0.2);
-    EXPECT(pjv_get(ctx, (pjv_ref){ APP, removed }, &out), PJV_NOT_FOUND);
-    string_is(ctx, APP, legacy, "retained");
-    CHECK(!strstr(db.data[0], "\"default\":\"old\""));
-    EXPECT(set_number(ctx, APP, VOLUME, "worker", 3), PJV_DENIED);
-    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
-    CHECK(db.writes[0] == 1);
-    pjv_close(ctx);
-
-    ctx = open_config(&cfg);
-    string_is(ctx, APP, legacy, "retained");
-    const pjv_key restore[] = { VOLUME, legacy };
-    EXPECT(set_number(ctx, APP, VOLUME, "worker", 3), PJV_DENIED);
-    EXPECT(pjv_revert(ctx, APP, PJV_REVERT_LIST, restore, COUNT(restore)), PJV_OK);
-    EXPECT(pjv_get(ctx, (pjv_ref){ APP, legacy }, &out), PJV_NOT_FOUND);
-    number_is(ctx, APP, VOLUME, 5);
-    CHECK(db.writes[0] == 2 && !strstr(db.data[0], "\"threshold\""));
-    pjv_close(ctx);
-
-    put(&db, 0, "{\"format\":1,\"default_id\":\"app-defaults-a\","
-                "\"groups\":{\"audio\":{\"volume\":{\"default\":4}}}}");
-    ctx = open_config(&cfg);
-    number_is(ctx, APP, VOLUME, 4);
-    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
-    number_is(ctx, APP, VOLUME, 5);
-    CHECK(db.writes[0] == 3);
-    pjv_close(ctx);
-    dispose(&db);
-}
-
-static void test_reset_threshold_only_rows(void)
-{
-    static const pjv_key threshold_only = { "legacy", "threshold-only" };
-    static const pjv_key label = { "legacy", "label" };
-    store db = {0};
-    pjv_config cfg = config_for(&db, 1);
-    put(&db, 0, "{\"format\":1,\"default_id\":\"old\",\"groups\":{"
-                "\"legacy\":{\"threshold-only\":{\"threshold\":5},\"label\":{\"default\":\"saved\"}},"
-                "\"audio\":{\"volume\":{\"default\":2,\"threshold\":9},\"dial\":{\"default\":3}}}}");
-    pjv *ctx = open_config(&cfg);
-    pjv_value value;
-    EXPECT(pjv_get(ctx, (pjv_ref){ APP, threshold_only }, &value), PJV_NO_VALUE);
-    db.fail_write = true;
-    EXPECT(pjv_reset_threshold(ctx, APP, VOLUME), PJV_STORAGE_ERROR);
-    EXPECT(set_number(ctx, APP, VOLUME, "worker", 7), PJV_DENIED);
-    db.fail_write = false;
-    EXPECT(pjv_reset_threshold(ctx, APP, VOLUME), PJV_OK);
-    EXPECT(pjv_reset_threshold(ctx, APP, VOLUME), PJV_OK);
-    CHECK(db.writes[0] == 1);
-    number_is(ctx, APP, VOLUME, 2);
-    EXPECT(pjv_reset_threshold(ctx, APP, threshold_only), PJV_OK);
-    EXPECT(pjv_get(ctx, (pjv_ref){ APP, threshold_only }, &value), PJV_NOT_FOUND);
-    CHECK(db.writes[0] == 2 && !strstr(db.data[0], "\"threshold\""));
-    pjv_close(ctx);
-
-    ctx = open_config(&cfg);
-    EXPECT(pjv_get(ctx, (pjv_ref){ APP, threshold_only }, &value), PJV_NOT_FOUND);
-    number_is(ctx, APP, VOLUME, 2);
-    number_is(ctx, APP, DIAL, 3);
-    string_is(ctx, APP, label, "saved");
-    EXPECT(set_number(ctx, APP, VOLUME, "worker", 7), PJV_OK);
-    pjv_close(ctx);
-    dispose(&db);
-}
-
-#endif
 
 static void test_batch_writes(bool restricted)
 {
@@ -616,45 +521,6 @@ static void test_restricted_maintenance_and_recovery(void)
     dispose(&db);
 }
 
-#if !PJV_BINARY_SNAPSHOT
-static void test_snapshot_numbers(void)
-{
-    static const struct {
-        const char *token;
-        double value;
-        bool valid;
-    } cases[] = {
-        { "0e0", 0, true }, { "-0E+8", 0, true }, { "0e-2", 0, true },
-        { "0.0e0", 0, true }, { "2.5e+0", 2.5, true },
-        { "60.", 0, false }, { "1.e2", 0, false }, { "1e+", 0, false },
-        { "00", 0, false }, { "0x10", 0, false }
-    };
-    store db = {0};
-    pjv_config cfg = config_for(&db, 1);
-    char json[256];
-    for (size_t i = 0; i < COUNT(cases); ++i) {
-        int len = snprintf(json, sizeof(json),
-            "{\"format\":1,\"default_id\":\"v1\",\"groups\":{"
-            "\"audio\":{\"volume\":{\"explicit\":%s},\"title\":{\"explicit\":\"0e0 and 60.\"}}}}",
-            cases[i].token);
-        CHECK(len > 0 && (size_t)len < sizeof(json));
-        put(&db, 0, json);
-        pjv *ctx;
-        EXPECT(pjv_open(&cfg, &ctx), cases[i].valid ? PJV_OK : PJV_FORMAT_ERROR);
-        if (cases[i].valid) {
-            number_is(ctx, APP, VOLUME, cases[i].value);
-            string_is(ctx, APP, TITLE, "0e0 and 60.");
-            pjv_close(ctx);
-        } else {
-            CHECK(!ctx);
-        }
-    }
-    CHECK(!db.attempts[0]);
-    dispose(&db);
-}
-
-#endif
-
 static void test_signed_zero_round_trip(void)
 {
     if (!signbit(-0.0)) {
@@ -696,59 +562,15 @@ static void test_signed_zero_round_trip(void)
     dispose(&db);
 }
 
-#if !PJV_BINARY_SNAPSHOT
-static void test_invalid_snapshots_and_config(void)
+static void test_invalid_config(void)
 {
-    static const char *const invalid[] = {
-        "{}",
-        "{\"format\":3,\"default_id\":\"v1\",\"groups\":{}}",
-        "{\"format\":1.00000000000000001,\"default_id\":\"v1\",\"groups\":{}}",
-        "{\"format\":1,\"default_id\":\"v1\",\"groups\":{},\"unexpected\":true}",
-        "{\"format\":1,\"default_id\":\"v1\",\"groups\":{}} trailing",
-        "{\"format\":1,\"default_id\":\"v1\",\"groups\":{},}",
-        "{\"format\":1,\"default_id\":\"v1\",\"groups\":{"
-          "\"audio\":{\"volume\":{\"threshold\":1.5}}}}",
-        "{\"format\":1,\"default_id\":\"v1\",\"groups\":{"
-          "\"audio\":{\"volume\":{\"threshold\":4294967295.0000000001}}}}",
-        "{\"format\":1,\"default_id\":\"v1\",\"groups\":{"
-          "\"audio\":{\"title\":{\"explicit\":\"a\\u0000b\"}}}}",
-        "{\"format\":1,\"default_id\":\"v1\",\"groups\":{},\"groups\":{}}",
-        "{\"format\":1,\"default_id\":\"old\",\"groups\":{"
-          "\"legacy\":{\"retired\":{\"default\":null}}}}",
-        "{\"format\":1,\"default_id\":\"app-defaults-a\",\"groups\":{"
-          "\"audio\":{\"volume\":{\"default\":5,\"explicit\":null}}}}"
-    };
     store db = {0};
     pjv_config cfg = config_for(&db, 1);
-#if !defined(PJV_REQUIRE_RELEASE_READ) || !PJV_REQUIRE_RELEASE_READ
     cfg.storage.release_read = NULL;
-#endif
     pjv *ctx;
-    for (size_t i = 0; i < COUNT(invalid); ++i) {
-        put(&db, 0, invalid[i]);
-        EXPECT(pjv_open(&cfg, &ctx), PJV_FORMAT_ERROR);
-        CHECK(!ctx && db.attempts[0] == 0 && !strcmp(db.data[0], invalid[i]));
-    }
     db.fail_read = true;
     EXPECT(pjv_open(&cfg, &ctx), PJV_STORAGE_ERROR);
     db.fail_read = false;
-    put(&db, 0, "{\"fo\\u0072mat\":1e0,\"default_id\":\"v1\",\"groups\":{"
-                "\"audio\":{\"volume\":{\"default\":2,\"explicit\":6,\"\\u0074hreshold\":4294967295.0}}}}");
-    ctx = open_config(&cfg);
-    EXPECT(set_number(ctx, APP, VOLUME, "admin", 7), PJV_DENIED);
-    CHECK(!db.attempts[0]);
-    number_is(ctx, APP, VOLUME, 6);
-    EXPECT(pjv_revert(ctx, APP, PJV_REVERT_ALL, NULL, 0), PJV_OK);
-    number_is(ctx, APP, VOLUME, 2);
-    CHECK(strstr(db.data[0], "\"default_id\":\"v1\"") &&
-          !strstr(db.data[0], "\"threshold\"") && !strstr(db.data[0], "\"explicit\""));
-    pjv_close(ctx);
-
-    ctx = open_config(&cfg);
-    number_is(ctx, APP, VOLUME, 2);
-    EXPECT(set_number(ctx, APP, VOLUME, "worker", 7), PJV_OK);
-    pjv_close(ctx);
-    dispose(&db);
 
     const pjv_param duplicates[] = { app_params[0], app_params[0] };
     pjv_file_config file = files[0];
@@ -772,8 +594,6 @@ static void test_invalid_snapshots_and_config(void)
     EXPECT(pjv_open(&cfg, &ctx), PJV_INVALID_ARGUMENT);
     CHECK(!ctx && db.reads[0] == reads);
 }
-
-#endif
 
 static void test_business_api(void)
 {
@@ -1009,38 +829,7 @@ static void test_integer_constraint_batch(void)
     dispose(&db);
 }
 
-#if !PJV_BINARY_SNAPSHOT
-static void test_integer_constraint_snapshots(void)
-{
-    static const char *const invalid[] = {
-        "\"default\":3.5,\"explicit\":3", "\"explicit\":3.5",
-        "\"default\":-6", "\"default\":3,\"explicit\":11", "\"explicit\":true"
-    };
-    store db = {0};
-    pjv_config cfg = config_for(&db, 1);
-    cfg.file_list.ptr = &PJV_SCHEMA_FILE(integer_constraints);
-    for (size_t i = 0; i < COUNT(invalid); ++i) {
-        char json[160];
-        int len = snprintf(json, sizeof(json), "{\"format\":1,\"default_id\":\"old\","
-                           "\"groups\":{\"audio\":{\"volume\":{%s}}}}", invalid[i]);
-        CHECK(len > 0 && (size_t)len < sizeof(json));
-        put(&db, 0, json);
-        pjv *ctx;
-        EXPECT(pjv_open(&cfg, &ctx), PJV_FORMAT_ERROR);
-        CHECK(!ctx && !db.attempts[0] && !strcmp(db.data[0], json));
-    }
-
-    put(&db, 0, "{\"format\":1,\"default_id\":\"old\",\"groups\":{\"audio\":{"
-                "\"volume\":{\"default\":3.0,\"explicit\":6e0}}}}");
-    pjv *ctx = open_config(&cfg);
-    number_is(ctx, APP, VOLUME, 6);
-    EXPECT(pjv_revert(ctx, APP, PJV_REVERT_ALL, NULL, 0), PJV_OK);
-    number_is(ctx, APP, VOLUME, 3);
-    pjv_close(ctx);
-    dispose(&db);
-}
-
-static void test_source_levels(void)
+static void test_invalid_source_names(void)
 {
     store db = {0};
     pjv_config cfg = config_for(&db, 1);
@@ -1060,54 +849,7 @@ static void test_source_levels(void)
         EXPECT(pjv_open(&cfg, &ctx), PJV_INVALID_ARGUMENT);
         CHECK(!ctx && !db.reads[0]);
     }
-    bindings[1].name = "service";
-
-    put(&db, 0, "{\"format\":1,\"default_id\":\"v1\",\"groups\":{"
-                "\"audio\":{\"volume\":{\"default\":5,\"explicit\":6,\"threshold\":5}}}}");
-    ctx = open_config(&cfg);
-    number_is(ctx, APP, VOLUME, 6);
-    EXPECT(set_number(ctx, APP, VOLUME, "operator", 7), PJV_DENIED);
-    CHECK(!db.attempts[0]);
-    EXPECT(set_number(ctx, APP, VOLUME, "service", 7), PJV_OK);
-    EXPECT(set_number(ctx, APP, VOLUME, "owner", 7), PJV_OK);
-    CHECK(db.writes[0] == 2);
-    pjv_close(ctx);
-
-    ctx = open_config(&cfg);
-    number_is(ctx, APP, VOLUME, 7);
-    EXPECT(set_number(ctx, APP, VOLUME, "technician", 8), PJV_DENIED);
-    CHECK(db.attempts[0] == 2);
-    EXPECT(set_number(ctx, APP, VOLUME, "owner", 8), PJV_OK);
-    EXPECT(pjv_revert(ctx, APP, PJV_REVERT_EXCEPT_LIST, NULL, 0), PJV_OK);
-    number_is(ctx, APP, VOLUME, 5);
-    EXPECT(set_number(ctx, APP, VOLUME, "operator", 8), PJV_OK);
-    pjv_close(ctx);
-    dispose(&db);
 }
-
-static void test_typed_reads_saved_values(void)
-{
-    store db = {0};
-    pjv_config cfg = config_for(&db, 1);
-    put(&db, 0, "{\"format\":1,\"default_id\":\"old\",\"groups\":{\"audio\":{"
-                "\"volume\":{\"default\":2,\"explicit\":\"saved\"},\"title\":{\"default\":true}}}}");
-    pjv *ctx = open_config(&cfg);
-    const pjv_ref volume = { APP, VOLUME };
-    const pjv_ref title = { APP, TITLE };
-    double number = -1;
-    const char *text = NULL;
-    bool flag = false;
-    EXPECT(pjv_get_number(ctx, volume, &number), PJV_VALIDATION_FAILED);
-    CHECK(number == -1);
-    EXPECT(pjv_get_string(ctx, volume, &text), PJV_OK);
-    CHECK(!strcmp(text, "saved"));
-    EXPECT(pjv_get_bool(ctx, title, &flag), PJV_OK);
-    CHECK(flag && !db.attempts[0]);
-    pjv_close(ctx);
-    dispose(&db);
-}
-
-#endif
 
 static void test_defaults_changed(void)
 {
@@ -1279,7 +1021,6 @@ static void test_snapshot_integer_schema_change(void)
     }
 }
 
-#if PJV_BINARY_SNAPSHOT
 static void test_binary_snapshot_round_trip(void)
 {
     store db = {0};
@@ -1420,18 +1161,11 @@ static void test_binary_cases(void)
     test_binary_limits();
 #endif
 }
-#endif
 
 static void test_api_cases(void)
 {
-#if !PJV_BINARY_SNAPSHOT
-    CHECK(!strcmp(PJV_SNAPSHOT_EXTENSION, "json"));
-#endif
     test_business_api();
-#if !PJV_BINARY_SNAPSHOT
-    test_typed_reads_saved_values();
-    test_source_levels();
-#endif
+    test_invalid_source_names();
     test_read_write_rules();
 }
 
@@ -1505,11 +1239,7 @@ static void test_fixed_bytes(void)
     bytes_are(ctx, ref8, data8, sizeof(data8));
     pjv_close(ctx);
 
-#if PJV_BINARY_SNAPSHOT
     CHECK((unsigned char)db.data[0][4] == 1 && (unsigned char)db.data[0][8] == 1);
-#else
-    CHECK(strstr(db.data[0], "\"format\":1") && strstr(db.data[0], "\"bytes\":\"00ff"));
-#endif
     ctx = open_config(&cfg);
     bytes_are(ctx, ref8, data8, sizeof(data8));
     bytes_are(ctx, ref16, default16, sizeof(default16));
@@ -1576,6 +1306,7 @@ static void test_fixed_bytes(void)
 
 static void test_validation_cases(void)
 {
+    test_invalid_config();
     test_bounds_config();
     test_integer_constraints();
     test_integer_precision_range();
@@ -1586,14 +1317,38 @@ static void test_validation_cases(void)
 static void test_update_cases(void)
 {
     test_revert_and_reset_threshold();
-#if !PJV_BINARY_SNAPSHOT
-    test_reset_threshold_only_rows();
-#endif
     test_batch_writes(false);
     test_batch_writes(true);
     test_large_batch();
     test_restricted_maintenance_and_recovery();
 }
+
+#if PJV_HOST_CONVERTER
+static void test_device_conversion(void)
+{
+    static const char json[] = "{\"format\":1,\"default_id\":\"app-defaults-a\","
+                               "\"groups\":{\"audio\":{\"volume\":{\"explicit\":8}}}}!";
+    const size_t length = sizeof(json) - 2;
+    char *bin, *converted;
+    size_t bin_size, json_size;
+    EXPECT(pjv_snapshot_convert(PJV_SNAPSHOT_JSON, PJV_SNAPSHOT_BIN, json, length,
+                                &bin, &bin_size), PJV_OK);
+    EXPECT(pjv_snapshot_convert(PJV_SNAPSHOT_BIN, PJV_SNAPSHOT_JSON, bin, bin_size,
+                                &converted, &json_size), PJV_OK);
+    CHECK(json_size == length && !memcmp(converted, json, length) && !converted[length]);
+    pjv_snapshot_convert_free(converted);
+
+    store db = {0};
+    put_bytes(&db, 0, bin, bin_size);
+    pjv_snapshot_convert_free(bin);
+    const pjv_config config = config_for(&db, 1);
+    pjv *ctx = open_config(&config);
+    number_is(ctx, APP, VOLUME, 8);
+    CHECK(db.reads[0] == 1 && !db.attempts[0]);
+    pjv_close(ctx);
+    dispose(&db);
+}
+#endif
 
 static void test_snapshot_cases(void)
 {
@@ -1601,11 +1356,8 @@ static void test_snapshot_cases(void)
     test_snapshot_layers();
     test_snapshot_integer_schema_change();
     test_signed_zero_round_trip();
-#if !PJV_BINARY_SNAPSHOT
-    test_default_replacement();
-    test_integer_constraint_snapshots();
-    test_snapshot_numbers();
-    test_invalid_snapshots_and_config();
+#if PJV_HOST_CONVERTER
+    test_device_conversion();
 #endif
 }
 
@@ -1616,9 +1368,7 @@ int main(int argc, char **argv)
         { "validation", test_validation_cases },
         { "updates", test_update_cases },
         { "snapshots", test_snapshot_cases },
-#if PJV_BINARY_SNAPSHOT
         { "binary", test_binary_cases },
-#endif
     };
     for (size_t i = 0; i < COUNT(groups); ++i) {
         if (argc == 1) {
@@ -1629,11 +1379,7 @@ int main(int argc, char **argv)
         }
     }
     if (argc != 1) {
-#if PJV_BINARY_SNAPSHOT
         fprintf(stderr, "Usage: %s [api|validation|updates|snapshots|binary]\n", argv[0]);
-#else
-        fprintf(stderr, "Usage: %s [api|validation|updates|snapshots]\n", argv[0]);
-#endif
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;

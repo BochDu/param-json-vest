@@ -153,18 +153,25 @@ static bool bin_value(bin_reader *reader, pjv_value *out, size_t *string_length)
         reader->pos += length;
         return true;
     }
-    default: return false;
+    default:
+        return false;
     }
 }
 
 static uint32_t bin_crc32(const unsigned char *data, size_t size)
 {
+    /* Reflected CRC-32, using 64 bytes of read-only lookup data. */
+    static const uint32_t nibble[] = {
+        UINT32_C(0x00000000), UINT32_C(0x1db71064), UINT32_C(0x3b6e20c8), UINT32_C(0x26d930ac),
+        UINT32_C(0x76dc4190), UINT32_C(0x6b6b51f4), UINT32_C(0x4db26158), UINT32_C(0x5005713c),
+        UINT32_C(0xedb88320), UINT32_C(0xf00f9344), UINT32_C(0xd6d6a3e8), UINT32_C(0xcb61b38c),
+        UINT32_C(0x9b64c2b0), UINT32_C(0x86d3d2d4), UINT32_C(0xa00ae278), UINT32_C(0xbdbdf21c)
+    };
     uint32_t crc = UINT32_C(0xffffffff);
     for (size_t i = 0; i < size; ++i) {
         crc ^= data[i];
-        for (int bit = 0; bit < 8; ++bit) {
-            crc = (crc & 1u) ? (crc >> 1) ^ UINT32_C(0xedb88320) : crc >> 1;
-        }
+        crc = (crc >> 4) ^ nibble[crc & 0x0f];
+        crc = (crc >> 4) ^ nibble[crc & 0x0f];
     }
     return crc ^ UINT32_C(0xffffffff);
 }
@@ -334,96 +341,57 @@ pjv_status pjv_binary_decode(pjv_file_state *file, const char *data, size_t size
 
 typedef struct {
     const pjv_file_state *file;
-    const pjv_table *defaults;
     const pjv_table *overrides;
-    bool builtin;
+    const pjv_record *replacement;
+    const pjv_record *replacement_end;
     size_t default_index;
     size_t override_index;
-    bool has_default;
-    bool has_override;
-    pjv_key default_key;
-    pjv_key override_key;
-    pjv_value default_value;
-    pjv_value override_value;
-    uint32_t override_threshold;
+    bool builtin;
 } bin_rows;
 
-static void bin_advance_default(bin_rows *rows)
-{
-    rows->has_default = false;
-    size_t count = rows->builtin ? rows->file->config->param_count : rows->defaults->count;
-    while (rows->default_index < count) {
-        if (rows->builtin) {
-            const pjv_param *param = pjv_state_param_at(rows->file, rows->default_index++);
-            if (param->default_value.type == PJV_NONE) {
-                continue;
-            }
-            rows->default_key = param->key;
-            rows->default_value = param->default_value;
-        } else {
-            const pjv_record *row = &rows->defaults->items[rows->default_index++];
-            if (!pjv_record_has_data(row)) {
-                continue;
-            }
-            rows->default_key = row->key;
-            rows->default_value = row->value;
-        }
-        rows->has_default = true;
-        return;
-    }
-}
+typedef struct {
+    const pjv_key *key;
+    const pjv_value *defaults;
+    const pjv_record *override;
+} bin_row;
 
-static void bin_advance_override(bin_rows *rows)
+static bool bin_next_row(bin_rows *rows, bin_row *out)
 {
-    rows->has_override = false;
-    while (rows->override_index < rows->overrides->count) {
-        const pjv_record *row = &rows->overrides->items[rows->override_index++];
-        if (!pjv_record_has_data(row)) {
-            continue;
+    const pjv_file_state *file = rows->file;
+    const pjv_key *default_key = NULL;
+    const pjv_value *defaults = NULL;
+    if (rows->builtin) {
+        while (rows->default_index < file->config->param_count) {
+            const pjv_param *param = pjv_state_param_at(file, rows->default_index);
+            if (param->default_value.type != PJV_NONE) {
+                default_key = &param->key;
+                defaults = &param->default_value;
+                break;
+            }
+            ++rows->default_index;
         }
-        rows->override_key = row->key;
-        rows->override_value = row->value;
-        rows->override_threshold = row->write_threshold;
-        rows->has_override = true;
-        return;
+    } else if (rows->default_index < file->disk_defaults.count) {
+        const pjv_record *record = &file->disk_defaults.items[rows->default_index];
+        default_key = &record->key;
+        defaults = &record->value;
     }
-}
-
-static bool bin_next_row(bin_rows *rows, pjv_key *key, pjv_value *default_value,
-                         bool *has_default, pjv_value *explicit_value, bool *has_explicit,
-                         uint32_t *threshold)
-{
-    if (!rows->has_default) {
-        bin_advance_default(rows);
-    }
-    if (!rows->has_override) {
-        bin_advance_override(rows);
-    }
-    if (!rows->has_default && !rows->has_override) {
+    const pjv_record *override = rows->override_index < rows->overrides->count ?
+                                 &rows->overrides->items[rows->override_index] : NULL;
+    if (!default_key && !override) {
         return false;
     }
-    int cmp = !rows->has_override ? -1 : !rows->has_default ? 1 :
-              pjv_key_compare(rows->default_key, rows->override_key);
-    if (cmp <= 0) {
-        *key = rows->default_key;
-        *default_value = rows->default_value;
-        *has_default = true;
-        *explicit_value = cmp == 0 ? rows->override_value : (pjv_value){0};
-        *has_explicit = cmp == 0 && rows->override_value.type != PJV_NONE;
-        *threshold = cmp == 0 ? rows->override_threshold : 0;
-        rows->has_default = false;
-        if (cmp == 0) {
-            rows->has_override = false;
+    int cmp = !override ? -1 : !default_key ? 1 : pjv_key_compare(*default_key, override->key);
+    if (cmp >= 0) {
+        ++rows->override_index;
+        if (rows->replacement != rows->replacement_end &&
+            rows->replacement->key.group == override->key.group &&
+            rows->replacement->key.key == override->key.key) {
+            override = rows->replacement++;
         }
-        return true;
     }
-    *key = rows->override_key;
-    *default_value = (pjv_value){0};
-    *has_default = false;
-    *explicit_value = rows->override_value;
-    *has_explicit = rows->override_value.type != PJV_NONE;
-    *threshold = rows->override_threshold;
-    rows->has_override = false;
+    rows->default_index += cmp <= 0;
+    *out = (bin_row){ cmp <= 0 ? default_key : &override->key,
+                      cmp <= 0 ? defaults : NULL, cmp >= 0 ? override : NULL };
     return true;
 }
 
@@ -488,29 +456,30 @@ static bool bin_put_text(bin_writer *writer, const char *text)
     return bin_put_u16(writer, (uint16_t)length) && bin_put(writer, text, length);
 }
 
-static bool bin_put_value(bin_writer *writer, pjv_value value)
+static bool bin_put_value(bin_writer *writer, const pjv_value *value)
 {
-    switch (value.type) {
+    switch (value->type) {
     case PJV_BOOL:
-        return bin_put_u8(writer, BIN_TAG_BOOL) && bin_put_u8(writer, value.as.boolean ? 1 : 0);
+        return bin_put_u8(writer, BIN_TAG_BOOL) && bin_put_u8(writer, value->as.boolean ? 1 : 0);
     case PJV_NUMBER: {
         uint64_t bits = 0;
-        memcpy(&bits, &value.as.number, sizeof(bits));
+        memcpy(&bits, &value->as.number, sizeof(bits));
         return bin_put_u8(writer, BIN_TAG_NUMBER) && bin_put_u64(writer, bits);
     }
     case PJV_STRING:
-        return bin_put_u8(writer, BIN_TAG_STRING) && bin_put_text(writer, value.as.string);
+        return bin_put_u8(writer, BIN_TAG_STRING) && bin_put_text(writer, value->as.string);
     case PJV_BYTES:
-        return value.as.bytes.data && value.as.bytes.length &&
-               value.as.bytes.length <= PJV_MAX_BYTES_LENGTH &&
+        return value->as.bytes.data && value->as.bytes.length &&
+               value->as.bytes.length <= PJV_MAX_BYTES_LENGTH &&
                bin_put_u8(writer, BIN_TAG_BYTES) &&
-               bin_put_u16(writer, (uint16_t)value.as.bytes.length) &&
-               bin_put(writer, value.as.bytes.data, value.as.bytes.length);
-    default: return false;
+               bin_put_u16(writer, (uint16_t)value->as.bytes.length) &&
+               bin_put(writer, value->as.bytes.data, value->as.bytes.length);
+    default:
+        return false;
     }
 }
 
-static bool bin_put_snapshot(bin_writer *writer, const char *id, bin_rows rows)
+static bool bin_put_snapshot(bin_writer *writer, const char *id, bin_rows *rows)
 {
     if (!pjv_has_text(id) || !bin_put(writer, bin_magic, sizeof(bin_magic)) ||
         !bin_put_u8(writer, PJV_FORMAT_V1) || !bin_put_u8(writer, 0) || !bin_put_u16(writer, 0) ||
@@ -522,19 +491,16 @@ static bool bin_put_snapshot(bin_writer *writer, const char *id, bin_rows rows)
         return false;
     }
 
-    pjv_key key;
-    pjv_value default_value, explicit_value;
-    bool has_default, has_explicit;
-    uint32_t threshold;
+    bin_row row;
     const char *previous_group = NULL;
     size_t params_at = 0;
     uint16_t groups = 0, params = 0;
-    while (bin_next_row(&rows, &key, &default_value, &has_default,
-                        &explicit_value, &has_explicit, &threshold)) {
-        if (!previous_group || strcmp(previous_group, key.group)) {
+    while (bin_next_row(rows, &row)) {
+        const char *group = row.key->group;
+        if (!previous_group || (previous_group != group && strcmp(previous_group, group))) {
             if (groups == UINT16_MAX ||
                 (previous_group && !bin_patch_u16(writer, params_at, params)) ||
-                !bin_put_text(writer, key.group)) {
+                !bin_put_text(writer, group)) {
                 return false;
             }
             params_at = writer->pos;
@@ -543,20 +509,23 @@ static bool bin_put_snapshot(bin_writer *writer, const char *id, bin_rows rows)
             }
             ++groups;
             params = 0;
-            previous_group = key.group;
+            previous_group = group;
         }
-        const uint8_t flags = (has_default ? BIN_FLAG_DEFAULT : 0) |
+        const pjv_record *over = row.override;
+        const bool has_explicit = over && over->value.type != PJV_NONE;
+        const uint32_t threshold = over ? over->write_threshold : 0;
+        const uint8_t flags = (row.defaults ? BIN_FLAG_DEFAULT : 0) |
                               (has_explicit ? BIN_FLAG_EXPLICIT : 0) |
                               (threshold ? BIN_FLAG_THRESHOLD : 0);
-        if (params == UINT16_MAX || !bin_put_text(writer, key.key) || !bin_put_u8(writer, flags) ||
-            (has_default && !bin_put_value(writer, default_value)) ||
-            (has_explicit && !bin_put_value(writer, explicit_value)) ||
+        if (params == UINT16_MAX || !bin_put_text(writer, row.key->key) || !bin_put_u8(writer, flags) ||
+            (row.defaults && !bin_put_value(writer, row.defaults)) ||
+            (has_explicit && !bin_put_value(writer, &over->value)) ||
             (threshold && !bin_put_u32(writer, threshold))) {
             return false;
         }
         ++params;
     }
-    if (!bin_patch_u16(writer, groups_at, groups) ||
+    if (rows->replacement != rows->replacement_end || !bin_patch_u16(writer, groups_at, groups) ||
         (previous_group && !bin_patch_u16(writer, params_at, params))) {
         return false;
     }
@@ -564,14 +533,18 @@ static bool bin_put_snapshot(bin_writer *writer, const char *id, bin_rows rows)
 }
 
 pjv_status pjv_binary_encode(const pjv_file_state *file, const pjv_table *overrides,
-                             bool builtin_defaults, char **data, size_t *size)
+                             bool builtin_defaults, const pjv_table *replacements,
+                             char **data, size_t *size)
 {
     const char *id = builtin_defaults ? file->config->default_id : file->disk_default_id;
-    const bin_rows rows = { .file = file, .defaults = &file->disk_defaults,
-                            .overrides = overrides, .builtin = builtin_defaults };
+    const pjv_record *first = replacements && replacements->count ? replacements->items : NULL;
+    bin_rows rows = {
+        .file = file, .overrides = overrides, .builtin = builtin_defaults,
+        .replacement = first, .replacement_end = first ? first + replacements->count : NULL
+    };
     /* A writer without a buffer measures the same layout before allocation. */
     bin_writer measure = { .size = SIZE_MAX };
-    if (!bin_put_snapshot(&measure, id, rows)) {
+    if (!bin_put_snapshot(&measure, id, &rows)) {
         return PJV_FORMAT_ERROR;
     }
     char *buffer = pjv_mem_alloc(measure.pos);
@@ -579,7 +552,10 @@ pjv_status pjv_binary_encode(const pjv_file_state *file, const pjv_table *overri
         return PJV_NO_MEMORY;
     }
     bin_writer writer = { (unsigned char *)buffer, measure.pos, 0 };
-    if (!bin_put_snapshot(&writer, id, rows) || writer.pos != measure.pos) {
+    rows.default_index = 0;
+    rows.override_index = 0;
+    rows.replacement = first;
+    if (!bin_put_snapshot(&writer, id, &rows) || writer.pos != measure.pos) {
         pjv_mem_free(buffer);
         return PJV_FORMAT_ERROR;
     }

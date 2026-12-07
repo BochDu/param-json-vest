@@ -32,6 +32,8 @@ void *pjv_alloc_array(size_t count, size_t width);
 char *pjv_copy_string(const char *s);
 char *pjv_copy_string_n(const char *s, size_t length);
 
+void pjv_sort(void *base, size_t count, size_t width, int (*compare)(const void *, const void *));
+
 /* Keys and values. */
 static inline bool pjv_has_text(const char *s)
 {
@@ -63,7 +65,10 @@ static inline bool pjv_record_has_data(const pjv_record *row)
 }
 
 int pjv_record_compare(const void *a, const void *b);
-const pjv_record *pjv_table_find(const pjv_table *rows, pjv_key key);
+/* Reuse a previous row's key and equal value, copying a changed payload. */
+bool pjv_record_own_edit(pjv_record *edit, const pjv_record *previous);
+void pjv_record_release_value(const pjv_record *drop, const pjv_record *keep);
+pjv_record *pjv_table_find(const pjv_table *rows, pjv_key key);
 bool pjv_table_alloc(pjv_table *rows, size_t count);
 /* Append a copy into preallocated space; borrow the canonical key when known. */
 bool pjv_table_append_n(pjv_table *rows, pjv_key key, const pjv_param *param,

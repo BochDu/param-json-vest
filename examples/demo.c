@@ -86,11 +86,21 @@ static pjv_status print_values(const pjv *ctx, const pjv_entry *entries, size_t 
         }
         print_label(entries[i].ref, when);
         switch (value.type) {
-            case PJV_NUMBER: printf("%g\n", value.as.number); break;
-            case PJV_STRING: puts(value.as.string); break;
-            case PJV_BOOL: puts(value.as.boolean ? "true" : "false"); break;
-            case PJV_BYTES: print_bytes(value.as.bytes); break;
-            default: puts("<no value>"); break;
+        case PJV_NUMBER:
+            printf("%g\n", value.as.number);
+            break;
+        case PJV_STRING:
+            puts(value.as.string);
+            break;
+        case PJV_BOOL:
+            puts(value.as.boolean ? "true" : "false");
+            break;
+        case PJV_BYTES:
+            print_bytes(value.as.bytes);
+            break;
+        default:
+            puts("<no value>");
+            break;
         }
     }
     return PJV_OK;
@@ -107,15 +117,15 @@ int main(int argc, char **argv)
     demo_mode mode = DEMO_INVALID;
     if (!strcmp(command, "run")) {
         mode = DEMO_RUN;
-    } else if (!strcmp(command, "boot") || !strcmp(command, "sync")) {
+    } else if (!strcmp(command, "boot")) {
         mode = DEMO_BOOT_ONLY;
     } else if (!strcmp(command, "factory")) {
         mode = DEMO_FACTORY_SESSION;
     } else if (!strcmp(command, "private")) {
         mode = DEMO_PRIVATE_SESSION;
     }
-    if (argc < 2 || argc > 3 || mode == DEMO_INVALID) {
-        fprintf(stderr, "Usage: %s DIR [boot|sync|run|factory|private]\n", argv[0]);
+    if (argc < 2 || argc > 3 || !argv[1][0] || mode == DEMO_INVALID) {
+        fprintf(stderr, "Usage: %s DIR [boot|run|factory|private]\n", argv[0]);
         return EXIT_FAILURE;
     }
 

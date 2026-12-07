@@ -46,17 +46,25 @@ static void posix_release_read(void *user, char *data, size_t size)
 static pjv_status posix_replace_atomic(void *user, const char *path, const char *data, size_t size)
 {
     const demo_posix_options *options = user;
-    const char suffix[] = ".tmp.XXXXXX";
-    size_t length = strlen(path);
-    if (length > SIZE_MAX - sizeof(suffix)) {
+    const char *slash = strrchr(path, '/');
+    const char *name = slash ? slash + 1 : path;
+    const size_t directory = (size_t)(name - path);
+    if (!*name) {
+        return PJV_STORAGE_ERROR;
+    }
+    char pattern[] = ".pjv-XXXXXX";
+    if (*name == pattern[0]) {
+        pattern[0] = '~';
+    }
+    if (directory > SIZE_MAX - sizeof(pattern)) {
         return PJV_NO_MEMORY;
     }
-    char *temp = malloc(length + sizeof(suffix));
+    char *temp = malloc(directory + sizeof(pattern));
     if (!temp) {
         return PJV_NO_MEMORY;
     }
-    memcpy(temp, path, length);
-    memcpy(temp + length, suffix, sizeof(suffix));
+    memcpy(temp, path, directory);
+    memcpy(temp + directory, pattern, sizeof(pattern));
     int fd = mkstemp(temp);
     if (fd < 0) {
         free(temp);
