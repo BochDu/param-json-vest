@@ -89,7 +89,8 @@ typedef struct {
     pjv_value default_value;
     /* Inclusive bounds on built-in defaults, writes, and saved integer-only values. */
     const pjv_bounds *bounds;
-    bool integer_only; /* Optional for PJV_NUMBER; require an integral double. */
+    /* Optional for PJV_NUMBER; require an integral double in [-2^53, 2^53]. */
+    bool integer_only;
     size_t bytes_length; /* Required for PJV_BYTES: 1..PJV_MAX_BYTES_LENGTH; otherwise 0. */
 } pjv_param;
 

@@ -938,6 +938,42 @@ static void test_integer_constraints(void)
     dispose(&db);
 }
 
+static void test_integer_precision_range(void)
+{
+    static const double limit = 9007199254740992.0;
+    static const double outside = 9007199254740994.0;
+    store db = {0};
+    pjv_param param = PJV_PARAM_INTEGER(audio, volume, 0, PJV_NO_BOUNDS);
+    pjv_file_config file = files[0];
+    file.params = &param;
+    file.param_count = 1;
+    pjv_config cfg = config_for(&db, 1);
+    cfg.file_list.ptr = &file;
+
+    pjv *ctx;
+    param.default_value.as.number = -outside;
+    EXPECT(pjv_open(&cfg, &ctx), PJV_INVALID_ARGUMENT);
+    CHECK(!ctx && !db.reads[0]);
+    param.default_value.as.number = outside;
+    EXPECT(pjv_open(&cfg, &ctx), PJV_INVALID_ARGUMENT);
+    CHECK(!ctx && !db.reads[0]);
+
+    param.default_value.as.number = -limit;
+    ctx = open_config(&cfg);
+    number_is(ctx, APP, VOLUME, -limit);
+    EXPECT(set_number(ctx, APP, VOLUME, "worker", outside), PJV_VALIDATION_FAILED);
+    EXPECT(set_number(ctx, APP, VOLUME, "worker", -outside), PJV_VALIDATION_FAILED);
+    CHECK(!db.attempts[0]);
+    EXPECT(set_number(ctx, APP, VOLUME, "worker", limit), PJV_OK);
+    pjv_close(ctx);
+    ctx = open_config(&cfg);
+    number_is(ctx, APP, VOLUME, limit);
+    EXPECT(pjv_revert(ctx, APP, PJV_REVERT_ALL, NULL, 0), PJV_OK);
+    number_is(ctx, APP, VOLUME, -limit);
+    pjv_close(ctx);
+    dispose(&db);
+}
+
 #define PJV_SCHEMA_EMIT PJV_SCHEMA_DEFINE
 #define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(integer_constraints)
 PJV_SCHEMA(
@@ -1208,18 +1244,23 @@ static void test_snapshot_layers(void)
 
 static void test_snapshot_integer_schema_change(void)
 {
-    for (unsigned explicit = 0; explicit < 2; ++explicit) {
+    static const struct { double value; bool explicit; } invalid[] = {
+        { 2.5, false }, { 2.5, true },
+        { 9007199254740994.0, false }, { -9007199254740994.0, true }
+    };
+    for (size_t i = 0; i < COUNT(invalid); ++i) {
         store db = {0};
         pjv_param param = app_params[0];
-        param.default_value.as.number = explicit ? 5 : 2.5;
+        param.bounds = PJV_NO_BOUNDS;
+        param.default_value.as.number = invalid[i].explicit ? 5 : invalid[i].value;
         pjv_file_config file = files[0];
         file.params = &param;
         file.param_count = 1;
         pjv_config cfg = config_for(&db, 1);
         cfg.file_list.ptr = &file;
         pjv *ctx = open_config(&cfg);
-        if (explicit) {
-            EXPECT(set_number(ctx, APP, VOLUME, "worker", 2.5), PJV_OK);
+        if (invalid[i].explicit) {
+            EXPECT(set_number(ctx, APP, VOLUME, "worker", invalid[i].value), PJV_OK);
         } else {
             EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
         }
@@ -1537,6 +1578,7 @@ static void test_validation_cases(void)
 {
     test_bounds_config();
     test_integer_constraints();
+    test_integer_precision_range();
     test_integer_constraint_batch();
     test_fixed_bytes();
 }

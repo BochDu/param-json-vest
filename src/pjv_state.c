@@ -106,9 +106,11 @@ bool pjv_param_value_matches(const pjv_param *param, const pjv_value *value)
         return true;
     }
     const double number = value->as.number;
+    const double integer_limit = 0x1p53;
     const pjv_bounds *bounds = param->bounds;
     return (!bounds || (number >= bounds->min && number <= bounds->max)) &&
-           (!param->integer_only || trunc(number) == number);
+           (!param->integer_only || (number >= -integer_limit && number <= integer_limit &&
+                                    trunc(number) == number));
 }
 
 bool pjv_value_equal(const pjv_value *a, const pjv_value *b)

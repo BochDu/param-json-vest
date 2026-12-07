@@ -53,11 +53,13 @@ PJV_SCHEMA(
 | 类型 | 调用方传递的值 | 约束 |
 | --- | --- | --- |
 | `PJV_BOOL` | `bool` | 不接受用数值代替布尔值。 |
-| `PJV_NUMBER` | `double` | 必须有限；可通过 `PJV_BOUNDS(min, max)` 设闭区间，`PJV_NO_BOUNDS` 表示不限范围。 |
+| `PJV_NUMBER` | `double` | 必须有限；可通过 `PJV_BOUNDS(min, max)` 设闭区间，`PJV_NO_BOUNDS` 表示不另设业务范围。 |
 | `PJV_STRING` | NUL 结尾的 UTF-8 字符串 | 可为空串，不支持内嵌 NUL。 |
 | `PJV_BYTES` | `pjv_bytes`（字节指针和长度） | 每个参数指定固定长度，范围为 1 到 `PJV_MAX_BYTES_LENGTH`（65,535）字节；实际可保存的大小受快照格式和平台资源限制。保留所有字节，包括 NUL 和前导零。 |
 
-普通数值用 `PJV_ROW_NUMBER`，需要整数约束时用 `PJV_ROW_INTEGER`（手写表用 `PJV_PARAM_INTEGER`）。两者都是 `PJV_NUMBER`，用同一套数值读写接口；整数约束作用于 `double` 值。`3` 与 `3.0` 等价，`3.5` 会校验失败，不会被截断。它不保证任意 64 位整数精确表示，也不同于 [JSON 快照元数据的精确整数校验](#快照与边界)。
+普通数值用 `PJV_ROW_NUMBER`，需要整数约束时用 `PJV_ROW_INTEGER`（手写表用 `PJV_PARAM_INTEGER`）。两者都是 `PJV_NUMBER`，用同一套数值读写接口；整数约束作用于 `double` 值。`3` 与 `3.0` 等价，`3.5` 会校验失败，不会被截断。这与 [JSON 快照元数据的精确整数校验](#快照与边界) 不同。
+
+`PJV_ROW_INTEGER` 只接受从 −9,007,199,254,740,992 到 +9,007,199,254,740,992（即 −2⁵³ 到 +2⁵³，含端点）的整数。这个区间内的每个整数都能用 binary64 `double` 精确表示。内置默认值、新写入和快照中的默认值及显式值都要通过这项校验；`PJV_BOUNDS` 可以进一步缩小区间，`PJV_NO_BOUNDS` 不会取消这项限制。库校验的是转换后的 `double`，不能检测转换前已经发生的舍入。普通 `PJV_ROW_NUMBER` 不受此区间限制。
 
 在 `.def` 中用 `PJV_ROW_BYTES(device, vendor_data, 45, vendor_default)` 声明固定 45 字节；在展开定义的文件中先定义 `static const uint8_t vendor_default[45] = {0};`。手写表可用 `PJV_PARAM_BYTES`，如无默认值则直接配置 `.type = PJV_BYTES` 和 `.bytes_length = 45`。长度单位是字节，不是位。默认数组和写入值必须刚好符合声明长度，不补零、不截断。
 
