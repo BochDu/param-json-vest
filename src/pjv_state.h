@@ -53,10 +53,10 @@ bool pjv_utf8_valid(const char *s);
 bool pjv_utf8_valid_n(const char *s, size_t length);
 bool pjv_value_valid(const pjv_value *value);
 bool pjv_value_equal(const pjv_value *a, const pjv_value *b);
-/* Check type and numeric constraints after validating the value representation. */
+/* Check type and parameter constraints after validating the value representation. */
 bool pjv_param_value_matches(const pjv_param *param, const pjv_value *value);
 
-/* Tables own their dynamic strings and are sorted by key after construction. */
+/* Tables own dynamic keys and payloads and are sorted by key after construction. */
 static inline bool pjv_record_has_data(const pjv_record *row)
 {
     return row->value.type != PJV_NONE || row->write_threshold != 0;
@@ -69,7 +69,11 @@ bool pjv_table_alloc(pjv_table *rows, size_t count);
 bool pjv_table_append_n(pjv_table *rows, pjv_key key, const pjv_param *param,
                         pjv_value value, uint32_t write_threshold,
                         size_t group_size, size_t key_size, size_t string_size);
-/* Preserve strings still referenced by keep, if provided. */
+/* Like append_n, but take ownership of bytes.data only on success. */
+bool pjv_table_append_owned_bytes_n(pjv_table *rows, pjv_key key, const pjv_param *param,
+                                    pjv_bytes bytes, uint32_t write_threshold,
+                                    size_t group_size, size_t key_size);
+/* Preserve allocations still referenced by keep, if provided. */
 void pjv_table_release(pjv_table *drop, const pjv_table *keep);
 /* Apply unique, sorted edits into an empty table; unchanged records share storage. */
 pjv_status pjv_table_stage(const pjv_table *old, const pjv_record *edits,

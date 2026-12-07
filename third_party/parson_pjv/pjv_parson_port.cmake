@@ -49,7 +49,7 @@ function(pjv_prepare_parson upstream output)
     endforeach()
 
     pjv_parson_replace([=[#include "parson.h"]=]
-        "#include \"pjv_parson.h\"\n#include \"pjv_mem.h\"\n\n#include <inttypes.h>")
+        "#include \"pjv_parson.h\"\n#include \"pjv_mem.h\"\n\n#include <inttypes.h>\n#include <limits.h>")
     pjv_parson_replace("static JSON_Malloc_Function parson_malloc = malloc;" "#define parson_malloc pjv_mem_alloc")
     pjv_parson_replace("static JSON_Free_Function parson_free = free;" "#define parson_free pjv_mem_free")
     pjv_parson_replace("static char * read_file(const char *filename);\n" "")
@@ -346,6 +346,21 @@ JSON_Value * json_value_init_number(double number) {]=])
                     written = parson_sprintf(num_buf, float_format, num);
                 }
             }]=])
+
+    # The upstream serializer returns int counts. Reject oversized output before adding to them.
+    pjv_parson_replace("written_total += written;" "ADD_WRITTEN(written);")
+    pjv_parson_replace("written_total += 1;" "ADD_WRITTEN(1);")
+    pjv_parson_replace("/*  APPEND_STRING() is only called" [=[#define ADD_WRITTEN(count) do {\
+    if ((count) > INT_MAX - written_total) {\
+        return -1;\
+    }\
+    written_total += (count);\
+} while (0)
+
+/*  APPEND_STRING() is only called]=])
+    pjv_parson_replace("#undef APPEND_STRING" "#undef ADD_WRITTEN\n#undef APPEND_STRING")
+    pjv_parson_replace("return res < 0 ? 0 : (size_t)(res) + 1;"
+                       "return res < 0 || (uintmax_t)res >= SIZE_MAX ? 0 : (size_t)res + 1;")
 
     pjv_parson_write("${output}/pjv_parson.c" "${code}")
     pjv_parson_write("${output}/pjv_parson.h"

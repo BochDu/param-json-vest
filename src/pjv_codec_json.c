@@ -1,4 +1,5 @@
 #include "pjv_codec.h"
+#include "pjv_mem.h"
 #include "pjv_parson.h"
 
 #include <locale.h>
@@ -156,7 +157,7 @@ static pjv_status snapshot_frame(const char *json, size_t size)
         }
         if (c == '{') {
             seen = true;
-            if (++depth > 4) {
+            if (++depth > 5) {
                 return PJV_FORMAT_ERROR;
             }
         } else if (c == '}') {
@@ -174,31 +175,84 @@ static pjv_status snapshot_frame(const char *json, size_t size)
 
 /* Snapshot decoding */
 
-static bool decode_value(const JSON_Value *json, pjv_value *out, bool validate)
+static int hex_digit(unsigned char c)
 {
-    *out = (pjv_value){0};
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+static int hex_byte(const char *hex)
+{
+    int high = hex_digit((unsigned char)hex[0]);
+    int low = hex_digit((unsigned char)hex[1]);
+    return high < 0 || low < 0 ? -1 : high * 16 + low;
+}
+
+static bool validate_json_bytes(const JSON_Object *object, const pjv_param *param, bool *defaults_match)
+{
+    const char *hex = json_object_get_string(object, "bytes");
+    size_t size = json_object_get_string_len(object, "bytes");
+    size_t length = size / 2;
+    if (!hex || json_object_get_count(object) != 1 || !length || size % 2 ||
+        length > PJV_MAX_BYTES_LENGTH ||
+        (param && (param->type != PJV_BYTES || param->bytes_length != length))) {
+        return false;
+    }
+    const pjv_value *builtin = defaults_match && param ? &param->default_value : NULL;
+    bool equal = builtin && builtin->type == PJV_BYTES && builtin->as.bytes.length == length;
+    for (size_t i = 0; i < length; ++i) {
+        int byte = hex_byte(hex + 2 * i);
+        if (byte < 0) {
+            return false;
+        }
+        equal = equal && builtin->as.bytes.data[i] == (uint8_t)byte;
+    }
+    if (defaults_match) {
+        *defaults_match = equal;
+    }
+    return true;
+}
+
+static pjv_value decode_scalar(const JSON_Value *json)
+{
+    switch (json_value_get_type(json)) {
+    case JSONBoolean:
+        return (pjv_value){ .type = PJV_BOOL, .as.boolean = json_value_get_boolean(json) != 0 };
+    case JSONNumber:
+        return (pjv_value){ .type = PJV_NUMBER, .as.number = json_value_get_number(json) };
+    case JSONString:
+        return (pjv_value){ .type = PJV_STRING, .as.string = json_value_get_string(json) };
+    default:
+        return (pjv_value){0};
+    }
+}
+
+static bool validate_json_value(const JSON_Value *json, const pjv_param *param, bool *defaults_match)
+{
     if (!json) {
         return true;
     }
-    switch (json_value_get_type(json)) {
-    case JSONBoolean:
-        out->type = PJV_BOOL;
-        out->as.boolean = json_value_get_boolean(json) != 0;
-        break;
-    case JSONNumber:
-        out->type = PJV_NUMBER;
-        out->as.number = json_value_get_number(json);
-        break;
-    case JSONString:
-        out->type = PJV_STRING;
-        out->as.string = json_value_get_string(json);
-        if (validate && strlen(out->as.string) != json_value_get_string_len(json)) {
-            return false;
-        }
-        break;
-    default: return false;
+    if (json_value_get_type(json) == JSONObject) {
+        return validate_json_bytes(json_value_get_object(json), param, defaults_match);
     }
-    return !validate || pjv_value_valid(out);
+    pjv_value value = decode_scalar(json);
+    bool valid = value.type == PJV_STRING ?
+                 pjv_utf8_valid_n(value.as.string, json_value_get_string_len(json)) : pjv_value_valid(&value);
+    if (!valid || !pjv_saved_value_matches(param, &value)) {
+        return false;
+    }
+    if (defaults_match) {
+        *defaults_match = param && pjv_value_equal(&param->default_value, &value);
+    }
+    return true;
 }
 
 static bool decode_threshold(const JSON_Value *json, uint32_t *out)
@@ -210,12 +264,32 @@ static bool decode_threshold(const JSON_Value *json, uint32_t *out)
     return pjv_parson_value_get_uint32(json, out);
 }
 
+/* Only called after the validation pass; allocate bytes directly for the table. */
 static bool append_json_record(pjv_table *rows, pjv_key key, const pjv_param *param,
-                               pjv_value value, uint32_t write_threshold)
+                               const JSON_Value *json, uint32_t write_threshold)
 {
-    return pjv_table_append_n(rows, key, param, value, write_threshold,
-                              param ? 0 : strlen(key.group), param ? 0 : strlen(key.key),
-                              value.type == PJV_STRING ? strlen(value.as.string) : 0);
+    size_t group_size = param ? 0 : strlen(key.group);
+    size_t key_size = param ? 0 : strlen(key.key);
+    if (json_value_get_type(json) != JSONObject) {
+        return pjv_table_append_n(rows, key, param, decode_scalar(json), write_threshold,
+                                  group_size, key_size, json_value_get_string_len(json));
+    }
+    const JSON_Object *object = json_value_get_object(json);
+    const char *hex = json_object_get_string(object, "bytes");
+    size_t length = json_object_get_string_len(object, "bytes") / 2;
+    uint8_t *data = pjv_mem_alloc(length);
+    if (!data) {
+        return false;
+    }
+    for (size_t i = 0; i < length; ++i) {
+        data[i] = (uint8_t)hex_byte(hex + 2 * i);
+    }
+    if (!pjv_table_append_owned_bytes_n(rows, key, param, (pjv_bytes){ data, length },
+                                       write_threshold, group_size, key_size)) {
+        pjv_mem_free(data);
+        return false;
+    }
+    return true;
 }
 
 /* A NULL counts means the JSON structure and value encodings were already validated. */
@@ -254,31 +328,18 @@ static pjv_status decode_rows(pjv_file_state *file, const JSON_Object *groups, l
             if (!counts && !keep_default && !has_override) {
                 continue;
             }
-            pjv_value default_value, explicit_value;
-            if (!decode_value(def, &default_value, counts != NULL) ||
-                !decode_value(explicit, &explicit_value, counts != NULL)) {
-                return PJV_FORMAT_ERROR;
-            }
+            const pjv_param *param = file->config ? pjv_state_find_param(file, key) : NULL;
             if (counts) {
-                if (def && counts->defaults_match) {
-                    const pjv_param *param = pjv_state_find_param(file, key);
-                    counts->defaults_match = param && pjv_value_equal(&param->default_value, &default_value);
+                bool *match = counts->defaults_match ? &counts->defaults_match : NULL;
+                if (!validate_json_value(def, param, match) || !validate_json_value(explicit, param, NULL)) {
+                    return PJV_FORMAT_ERROR;
                 }
                 counts->defaults += def != NULL;
                 counts->overrides += has_override;
-            } else {
-                const pjv_param *param = file->config ? pjv_state_find_param(file, key) : NULL;
-                if (param && param->integer_only &&
-                    ((keep_default && !pjv_param_value_matches(param, &default_value)) ||
-                     (explicit && !pjv_param_value_matches(param, &explicit_value)))) {
-                    return PJV_FORMAT_ERROR;
-                }
-                if ((keep_default &&
-                     !append_json_record(&file->disk_defaults, key, param, default_value, 0)) ||
-                    (has_override &&
-                     !append_json_record(&file->overrides, key, param, explicit_value, write_threshold))) {
-                    return PJV_NO_MEMORY;
-                }
+            } else if ((keep_default && !append_json_record(&file->disk_defaults, key, param, def, 0)) ||
+                       (has_override && !append_json_record(&file->overrides, key, param,
+                                                           explicit, write_threshold))) {
+                return PJV_NO_MEMORY;
             }
         }
     }
@@ -289,23 +350,22 @@ static pjv_status decode_snapshot(pjv_file_state *file, const JSON_Value *root)
 {
     const JSON_Object *obj = json_value_get_object(root);
     const JSON_Object *groups = json_object_get_object(obj, "groups");
-    pjv_value id;
+    const char *id = json_object_get_string(obj, "default_id");
+    const size_t id_size = json_object_get_string_len(obj, "default_id");
     uint32_t format;
     if (!groups || json_object_get_count(obj) != 3 ||
         !pjv_parson_value_get_uint32(json_object_get_value(obj, "format"), &format) ||
-        format != FILE_FORMAT ||
-        !decode_value(json_object_get_value(obj, "default_id"), &id, true) ||
-        id.type != PJV_STRING || !pjv_has_text(id.as.string)) {
+        format != PJV_FORMAT_V1 || !id_size || !pjv_utf8_valid_n(id, id_size)) {
         return PJV_FORMAT_ERROR;
     }
     load_counts counts = { .defaults_match = file->config &&
-                                            !strcmp(id.as.string, file->config->default_id) };
+                                            !strcmp(id, file->config->default_id) };
     pjv_status status = decode_rows(file, groups, &counts);
     if (status != PJV_OK) {
         return status;
     }
     if (!counts.defaults_match || counts.defaults != builtin_default_count(file)) {
-        file->disk_default_id = pjv_copy_string(id.as.string);
+        file->disk_default_id = pjv_copy_string_n(id, id_size);
         if (!file->disk_default_id || !pjv_table_alloc(&file->disk_defaults, counts.defaults)) {
             return PJV_NO_MEMORY;
         }
@@ -347,17 +407,6 @@ pjv_status pjv_json_decode(pjv_file_state *file, const char *json, size_t size)
 
 /* Snapshot encoding */
 
-static JSON_Status encode_value(JSON_Object *entry, const char *layer, pjv_value value)
-{
-    switch (value.type) {
-    case PJV_NONE: return JSONSuccess;
-    case PJV_BOOL: return json_object_set_boolean(entry, layer, value.as.boolean);
-    case PJV_NUMBER: return json_object_set_number(entry, layer, value.as.number);
-    case PJV_STRING: return json_object_set_string(entry, layer, value.as.string);
-    default: return JSONFailure;
-    }
-}
-
 static JSON_Object *create_object(JSON_Object *parent, const char *name)
 {
     JSON_Value *value = json_value_init_object();
@@ -368,63 +417,134 @@ static JSON_Object *create_object(JSON_Object *parent, const char *name)
     return json_value_get_object(value);
 }
 
+static pjv_status encode_bytes(JSON_Object *entry, const char *layer, pjv_bytes bytes)
+{
+    static const char digits[] = "0123456789abcdef";
+    if (!bytes.data || !bytes.length || bytes.length > PJV_MAX_BYTES_LENGTH ||
+        bytes.length > (SIZE_MAX - 1) / 2) {
+        return PJV_FORMAT_ERROR;
+    }
+    JSON_Object *object = create_object(entry, layer);
+    if (!object) {
+        return PJV_NO_MEMORY;
+    }
+    size_t size = 2 * bytes.length;
+    char *hex = pjv_mem_alloc(size + 1);
+    if (!hex) {
+        return PJV_NO_MEMORY;
+    }
+    for (size_t i = 0; i < bytes.length; ++i) {
+        hex[2 * i] = digits[bytes.data[i] >> 4];
+        hex[2 * i + 1] = digits[bytes.data[i] & 0x0f];
+    }
+    hex[size] = '\0';
+    JSON_Status status = json_object_set_string_with_len(object, "bytes", hex, size);
+    pjv_mem_free(hex);
+    return status == JSONSuccess ? PJV_OK : PJV_NO_MEMORY;
+}
+
+static pjv_status encode_value(JSON_Object *entry, const char *layer, pjv_value value)
+{
+    JSON_Status status;
+    switch (value.type) {
+    case PJV_NONE: return PJV_OK;
+    case PJV_BOOL: status = json_object_set_boolean(entry, layer, value.as.boolean); break;
+    case PJV_NUMBER: status = json_object_set_number(entry, layer, value.as.number); break;
+    case PJV_STRING: status = json_object_set_string(entry, layer, value.as.string); break;
+    case PJV_BYTES: return encode_bytes(entry, layer, value.as.bytes);
+    default: return PJV_NO_MEMORY;
+    }
+    return status == JSONSuccess ? PJV_OK : PJV_NO_MEMORY;
+}
+
 typedef struct {
     const char *name;
     JSON_Object *object;
 } group_cursor;
 
-static bool encode_row(JSON_Object *groups, group_cursor *group, pjv_key key,
-                       pjv_value value, uint32_t write_threshold, bool is_default)
+static pjv_status encode_row(JSON_Object *groups, group_cursor *group, pjv_key key,
+                             pjv_value value, uint32_t write_threshold, bool is_default)
 {
     if (group->name != key.group && (!group->name || strcmp(group->name, key.group))) {
         JSON_Object *object = is_default ? NULL : json_object_get_object(groups, key.group);
         group->object = object ? object : create_object(groups, key.group);
         if (!group->object) {
-            return false;
+            return PJV_NO_MEMORY;
         }
         group->name = key.group;
     }
     JSON_Object *entry = is_default ? NULL : json_object_get_object(group->object, key.key);
     if (!entry) {
         entry = create_object(group->object, key.key);
+        if (!entry) {
+            return PJV_NO_MEMORY;
+        }
     }
-    return entry && encode_value(entry, is_default ? "default" : "explicit", value) == JSONSuccess &&
-           (!write_threshold ||
-            pjv_parson_object_set_uint32(entry, "threshold", write_threshold) == JSONSuccess);
+    pjv_status status = encode_value(entry, is_default ? "default" : "explicit", value);
+    if (status == PJV_OK && write_threshold &&
+        pjv_parson_object_set_uint32(entry, "threshold", write_threshold) != JSONSuccess) {
+        return PJV_NO_MEMORY;
+    }
+    return status;
 }
 
-static bool encode_rows(JSON_Object *groups, const pjv_file_state *file, const pjv_table *overrides,
-                        bool builtin_defaults)
+static pjv_status encode_rows(JSON_Object *groups, const pjv_file_state *file,
+                              const pjv_table *overrides, bool builtin_defaults)
 {
     group_cursor group = {0};
     if (builtin_defaults) {
         for (size_t i = 0; i < file->config->param_count; ++i) {
             const pjv_param *param = pjv_state_param_at(file, i);
-            if (param->default_value.type != PJV_NONE &&
-                !encode_row(groups, &group, param->key, param->default_value, 0, true)) {
-                return false;
+            if (param->default_value.type != PJV_NONE) {
+                pjv_status status = encode_row(groups, &group, param->key,
+                                               param->default_value, 0, true);
+                if (status != PJV_OK) {
+                    return status;
+                }
             }
         }
     } else {
         for (size_t i = 0; i < file->disk_defaults.count; ++i) {
             const pjv_record *row = &file->disk_defaults.items[i];
-            if (!encode_row(groups, &group, row->key, row->value, 0, true)) {
-                return false;
+            pjv_status status = encode_row(groups, &group, row->key, row->value, 0, true);
+            if (status != PJV_OK) {
+                return status;
             }
         }
     }
     for (size_t i = 0; i < overrides->count; ++i) {
         const pjv_record *row = &overrides->items[i];
-        if (!encode_row(groups, &group, row->key, row->value, row->write_threshold, false)) {
-            return false;
+        pjv_status status = encode_row(groups, &group, row->key, row->value,
+                                       row->write_threshold, false);
+        if (status != PJV_OK) {
+            return status;
         }
     }
-    return true;
+    return PJV_OK;
 }
 
-/* On success, release *json with json_free_serialized_string. The size excludes the NUL. */
+static pjv_status serialize_snapshot(const JSON_Value *root, char **json, size_t *size)
+{
+    size_t capacity = json_serialization_size(root);
+    if (!capacity) {
+        return PJV_FORMAT_ERROR;
+    }
+    char *text = pjv_mem_alloc(capacity);
+    if (!text) {
+        return PJV_NO_MEMORY;
+    }
+    if (json_serialize_to_buffer(root, text, capacity) != JSONSuccess) {
+        pjv_mem_free(text);
+        return PJV_FORMAT_ERROR;
+    }
+    *json = text;
+    *size = capacity - 1;
+    return PJV_OK;
+}
+
+/* On success, release *json with pjv_json_free. The size excludes the NUL. */
 pjv_status pjv_json_encode(const pjv_file_state *file, const pjv_table *overrides,
-                                  bool builtin_defaults, char **json, size_t *size)
+                           bool builtin_defaults, char **json, size_t *size)
 {
     if (!json_numeric_locale()) {
         return PJV_FORMAT_ERROR;
@@ -432,21 +552,19 @@ pjv_status pjv_json_encode(const pjv_file_state *file, const pjv_table *override
     const char *id = builtin_defaults ? file->config->default_id : file->disk_default_id;
     JSON_Value *root = json_value_init_object();
     JSON_Object *obj = json_value_get_object(root);
-    char *text = NULL;
-    if (obj && pjv_parson_object_set_uint32(obj, "format", FILE_FORMAT) == JSONSuccess &&
+    pjv_status status = PJV_NO_MEMORY;
+    if (obj && pjv_parson_object_set_uint32(obj, "format", PJV_FORMAT_V1) == JSONSuccess &&
         json_object_set_string(obj, "default_id", id) == JSONSuccess) {
         JSON_Object *groups = create_object(obj, "groups");
-        if (groups && encode_rows(groups, file, overrides, builtin_defaults)) {
-            text = json_serialize_to_string(root);
+        if (groups) {
+            status = encode_rows(groups, file, overrides, builtin_defaults);
+            if (status == PJV_OK) {
+                status = serialize_snapshot(root, json, size);
+            }
         }
     }
     json_value_free(root);
-    if (!text) {
-        return PJV_NO_MEMORY;
-    }
-    *json = text;
-    *size = strlen(text);
-    return PJV_OK;
+    return status;
 }
 
 void pjv_json_free(char *data)

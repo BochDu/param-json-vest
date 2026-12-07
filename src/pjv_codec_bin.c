@@ -9,14 +9,17 @@ _Static_assert(sizeof(double) == sizeof(uint64_t) && FLT_RADIX == 2 &&
                "binary snapshots require binary64 double");
 
 enum {
-    BIN_VERSION = 1,
     BIN_FLAG_DEFAULT = 1u,
     BIN_FLAG_EXPLICIT = 2u,
     BIN_FLAG_THRESHOLD = 4u,
-    BIN_FLAG_ALL = BIN_FLAG_DEFAULT | BIN_FLAG_EXPLICIT | BIN_FLAG_THRESHOLD,
+    BIN_FLAG_ALL = BIN_FLAG_DEFAULT | BIN_FLAG_EXPLICIT | BIN_FLAG_THRESHOLD
+};
+
+enum {
     BIN_TAG_BOOL = 1,
     BIN_TAG_NUMBER = 2,
-    BIN_TAG_STRING = 3
+    BIN_TAG_STRING = 3,
+    BIN_TAG_BYTES = 4
 };
 static const unsigned char bin_magic[4] = { 'P', 'J', 'V', 'B' };
 
@@ -139,6 +142,17 @@ static bool bin_value(bin_reader *reader, pjv_value *out, size_t *string_length)
         out->as.string = text;
         return true;
     }
+    case BIN_TAG_BYTES: {
+        uint16_t length = 0;
+        if (!bin_u16(reader, &length) || !length ||
+            length > reader->size - reader->pos) {
+            return false;
+        }
+        out->type = PJV_BYTES;
+        out->as.bytes = (pjv_bytes){ reader->data + reader->pos, length };
+        reader->pos += length;
+        return true;
+    }
     default: return false;
     }
 }
@@ -242,9 +256,8 @@ static pjv_status bin_decode_rows(pjv_file_state *file, bin_reader *reader,
             const pjv_param *param = file->config ?
                 bin_find_param(file, disk_key, group_size, key_size) : NULL;
             if (counts) {
-                if (param && param->integer_only &&
-                    ((has_default && !pjv_param_value_matches(param, &default_value)) ||
-                     (has_explicit && !pjv_param_value_matches(param, &explicit_value)))) {
+                if ((has_default && !pjv_saved_value_matches(param, &default_value)) ||
+                    (has_explicit && !pjv_saved_value_matches(param, &explicit_value))) {
                     return PJV_FORMAT_ERROR;
                 }
                 if (has_default && counts->defaults_match) {
@@ -282,10 +295,9 @@ pjv_status pjv_binary_decode(pjv_file_state *file, const char *data, size_t size
         return PJV_FORMAT_ERROR;
     }
     reader.pos += sizeof(bin_magic);
-    if (!bin_u8(&reader, &version) || version != BIN_VERSION ||
-        !bin_u8(&reader, &flags) || flags != 0 ||
-        !bin_u16(&reader, &reserved) || reserved != 0 ||
-        !bin_u32(&reader, &format) || format != (uint32_t)FILE_FORMAT ||
+    if (!bin_u8(&reader, &version) || version != PJV_FORMAT_V1 ||
+        !bin_u8(&reader, &flags) || flags != 0 || !bin_u16(&reader, &reserved) || reserved != 0 ||
+        !bin_u32(&reader, &format) || format != PJV_FORMAT_V1 ||
         !bin_text(&reader, &id, &id_size, false) || !bin_u16(&reader, &group_count)) {
         return PJV_FORMAT_ERROR;
     }
@@ -488,6 +500,12 @@ static bool bin_put_value(bin_writer *writer, pjv_value value)
     }
     case PJV_STRING:
         return bin_put_u8(writer, BIN_TAG_STRING) && bin_put_text(writer, value.as.string);
+    case PJV_BYTES:
+        return value.as.bytes.data && value.as.bytes.length &&
+               value.as.bytes.length <= PJV_MAX_BYTES_LENGTH &&
+               bin_put_u8(writer, BIN_TAG_BYTES) &&
+               bin_put_u16(writer, (uint16_t)value.as.bytes.length) &&
+               bin_put(writer, value.as.bytes.data, value.as.bytes.length);
     default: return false;
     }
 }
@@ -495,8 +513,8 @@ static bool bin_put_value(bin_writer *writer, pjv_value value)
 static bool bin_put_snapshot(bin_writer *writer, const char *id, bin_rows rows)
 {
     if (!pjv_has_text(id) || !bin_put(writer, bin_magic, sizeof(bin_magic)) ||
-        !bin_put_u8(writer, BIN_VERSION) || !bin_put_u8(writer, 0) ||
-        !bin_put_u16(writer, 0) || !bin_put_u32(writer, FILE_FORMAT) || !bin_put_text(writer, id)) {
+        !bin_put_u8(writer, PJV_FORMAT_V1) || !bin_put_u8(writer, 0) || !bin_put_u16(writer, 0) ||
+        !bin_put_u32(writer, PJV_FORMAT_V1) || !bin_put_text(writer, id)) {
         return false;
     }
     const size_t groups_at = writer->pos;

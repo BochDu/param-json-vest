@@ -39,6 +39,21 @@
         .default_value = { .type = PJV_STRING, .as = { .string = (value_) } } \
     }
 
+/* Use a uint8_t array (not a pointer) that stays valid until pjv_close. */
+#define PJV_PARAM_BYTES(group_, key_, length_, array_) \
+    { \
+        .key = { #group_, #key_ }, \
+        .type = PJV_BYTES, \
+        .default_value = { .type = PJV_BYTES, .as = { .bytes = { \
+            (array_), PJV_SCHEMA_DETAIL_BYTES_ARRAY_LENGTH(array_) } } }, \
+        .bytes_length = (length_) \
+    }
+
+#define PJV_SCHEMA_DETAIL_BYTES_ARRAY_LENGTH(array_) \
+    _Generic(&(array_), \
+        const uint8_t (*)[sizeof(array_)]: sizeof(array_), \
+        uint8_t (*)[sizeof(array_)]: sizeof(array_))
+
 /* Write source initializer: pass a bare identifier and a write level. */
 #define PJV_SOURCE_INIT(id_, level_) { #id_, (level_) }
 
@@ -80,6 +95,10 @@
 #define PJV_ROW_STRING(group_, key_, value_) \
     PJV_SCHEMA_EMIT(ROW)(group_, key_, \
         PJV_PARAM_STRING(group_, key_, value_))
+
+#define PJV_ROW_BYTES(group_, key_, length_, array_) \
+    PJV_SCHEMA_EMIT(ROW)(group_, key_, \
+        PJV_PARAM_BYTES(group_, key_, length_, array_))
 
 /* The short file ID names a C symbol, not the logical name or storage path. */
 #define PJV_SCHEMA_FILE(id_) PJV_SCHEMA_DETAIL_FILE_SYMBOL(id_)

@@ -13,6 +13,10 @@
 #include "params/private.def"
 #undef PJV_SCHEMA_EMIT
 
+static const uint8_t panel_correction_default[45] = { [44] = 0x01 };
+static const uint8_t panel_id_default[8] = { 0x00, 0x11, 0x00, 0x22, 0x33, 0x44, 0x55, 0x66 };
+static const uint8_t panel_profile_default[16] = { [15] = 0x01 };
+
 #define PJV_SCHEMA_EMIT PJV_SCHEMA_DEFINE
 #include "params/machine.def"
 #include "params/user.def"
@@ -52,6 +56,26 @@ static void print_label(pjv_ref ref, const char *when)
     printf("[run] %s/%s/%s %s: ", ref.file, ref.key.group, ref.key.key, when);
 }
 
+static void print_bytes(pjv_bytes bytes)
+{
+    printf("%zu bytes: 0x", bytes.length);
+    for (size_t i = 0; i < bytes.length; ++i) {
+        printf("%02x", (unsigned)bytes.data[i]);
+    }
+    putchar('\n');
+}
+
+static pjv_status print_panel_id(const pjv *ctx, pjv_ref ref, const char *when)
+{
+    pjv_bytes bytes;
+    pjv_status status = pjv_get_bytes(ctx, ref, &bytes);
+    if (status == PJV_OK) {
+        print_label(ref, when);
+        print_bytes(bytes);
+    }
+    return status;
+}
+
 static pjv_status print_values(const pjv *ctx, const pjv_entry *entries, size_t count, const char *when)
 {
     for (size_t i = 0; i < count; ++i) {
@@ -65,6 +89,7 @@ static pjv_status print_values(const pjv *ctx, const pjv_entry *entries, size_t 
             case PJV_NUMBER: printf("%g\n", value.as.number); break;
             case PJV_STRING: puts(value.as.string); break;
             case PJV_BOOL: puts(value.as.boolean ? "true" : "false"); break;
+            case PJV_BYTES: print_bytes(value.as.bytes); break;
             default: puts("<no value>"); break;
         }
     }
@@ -190,9 +215,40 @@ int main(int argc, char **argv)
         print_label(profile, "after");
         puts(profile_name);
 
+        const pjv_ref panel_id = PJV_KEY(display, panel, id);
+        const uint8_t next_panel_id[] = { 0x00, 0xa1, 0x00, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6 };
+        const pjv_bytes panel_id_value = { .data = next_panel_id, .length = sizeof(next_panel_id) };
+        pjv_bytes short_id = panel_id_value;
+        --short_id.length;
+        status = print_panel_id(ctx, panel_id, "before");
+        if (status != PJV_OK) {
+            goto done;
+        }
+        status = pjv_write_bytes(ctx, panel_id, runtime, short_id);
+        if (status != PJV_VALIDATION_FAILED) {
+            status = status == PJV_OK ? PJV_VALIDATION_FAILED : status;
+            goto done;
+        }
+        print_label(panel_id, "short write");
+        printf("%zu bytes rejected (expected %zu)\n", short_id.length, panel_id_value.length);
+        status = pjv_write_bytes(ctx, panel_id, runtime, panel_id_value);
+        if (status != PJV_OK) {
+            goto done;
+        }
+        status = print_panel_id(ctx, panel_id, "after");
+        if (status != PJV_OK) {
+            goto done;
+        }
+
+        const uint8_t profile_data[16] = { [0] = 0x01, [15] = 0xff };
+        const uint8_t correction_data[45] = { [0] = 0x12, [44] = 0xee };
+        const pjv_bytes profile_id = { .data = profile_data, .length = sizeof(profile_data) };
+        const pjv_bytes correction_table = { .data = correction_data, .length = sizeof(correction_data) };
         const pjv_entry display[] = {
             { PJV_KEY(display, display, brightness), pjv_value_number(8) },
-            { PJV_KEY(display, display, dark_mode), pjv_value_bool(true) }
+            { PJV_KEY(display, display, dark_mode), pjv_value_bool(true) },
+            { PJV_KEY(display, panel, profile_id), pjv_value_bytes(profile_id) },
+            { PJV_KEY(display, panel, correction_table), pjv_value_bytes(correction_table) }
         };
         const size_t display_count = PJV_ARRAY_COUNT(display);
         status = print_values(ctx, display, display_count, "before");

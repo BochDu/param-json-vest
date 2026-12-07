@@ -89,6 +89,7 @@ bool pjv_value_valid(const pjv_value *value)
     case PJV_BOOL: return true;
     case PJV_NUMBER: return isfinite(value->as.number);
     case PJV_STRING: return pjv_utf8_valid(value->as.string);
+    case PJV_BYTES: return value->as.bytes.data != NULL;
     default: return false;
     }
 }
@@ -97,6 +98,9 @@ bool pjv_param_value_matches(const pjv_param *param, const pjv_value *value)
 {
     if (value->type != param->type) {
         return false;
+    }
+    if (value->type == PJV_BYTES) {
+        return value->as.bytes.length == param->bytes_length;
     }
     if (value->type != PJV_NUMBER) {
         return true;
@@ -118,17 +122,37 @@ bool pjv_value_equal(const pjv_value *a, const pjv_value *b)
         return a->as.number == b->as.number &&
                (a->as.number != 0.0 || !!signbit(a->as.number) == !!signbit(b->as.number));
     case PJV_STRING: return !strcmp(a->as.string, b->as.string);
+    case PJV_BYTES:
+        return a->as.bytes.length == b->as.bytes.length &&
+               !memcmp(a->as.bytes.data, b->as.bytes.data, a->as.bytes.length);
     default: return true;
     }
 }
 
-static bool own_value(pjv_value *value)
+static bool own_value(pjv_value *value, size_t string_size)
 {
     if (value->type == PJV_STRING) {
-        value->as.string = pjv_copy_string(value->as.string);
+        value->as.string = pjv_copy_string_n(value->as.string, string_size);
         return value->as.string != NULL;
     }
+    if (value->type == PJV_BYTES) {
+        uint8_t *data = pjv_mem_alloc(value->as.bytes.length);
+        if (!data) {
+            return false;
+        }
+        memcpy(data, value->as.bytes.data, value->as.bytes.length);
+        value->as.bytes.data = data;
+    }
     return true;
+}
+
+static const void *owned_data(const pjv_value *value)
+{
+    switch (value->type) {
+    case PJV_STRING: return value->as.string;
+    case PJV_BYTES: return value->as.bytes.data;
+    default: return NULL;
+    }
 }
 
 /* Sorted record tables */
@@ -176,9 +200,9 @@ bool pjv_table_alloc(pjv_table *rows, size_t count)
     return !count || rows->items;
 }
 
-bool pjv_table_append_n(pjv_table *rows, pjv_key key, const pjv_param *param,
-                        pjv_value value, uint32_t write_threshold,
-                        size_t group_size, size_t key_size, size_t string_size)
+static bool table_append_n(pjv_table *rows, pjv_key key, const pjv_param *param,
+                           pjv_value value, uint32_t write_threshold,
+                           size_t group_size, size_t key_size, size_t string_size, bool copy_value)
 {
     pjv_record row = { .key = key, .value = value, .write_threshold = write_threshold };
     if (param) {
@@ -199,17 +223,30 @@ bool pjv_table_append_n(pjv_table *rows, pjv_key key, const pjv_param *param,
         row.key = (pjv_key){ names, name };
         row.owns_key = true;
     }
-    if (value.type == PJV_STRING) {
-        row.value.as.string = pjv_copy_string_n(value.as.string, string_size);
-        if (!row.value.as.string) {
-            if (row.owns_key) {
-                pjv_mem_free((void *)row.key.group);
-            }
-            return false;
+    if (copy_value && !own_value(&row.value, string_size)) {
+        if (row.owns_key) {
+            pjv_mem_free((void *)row.key.group);
         }
+        return false;
     }
     rows->items[rows->count++] = row;
     return true;
+}
+
+bool pjv_table_append_n(pjv_table *rows, pjv_key key, const pjv_param *param,
+                        pjv_value value, uint32_t write_threshold,
+                        size_t group_size, size_t key_size, size_t string_size)
+{
+    return table_append_n(rows, key, param, value, write_threshold,
+                          group_size, key_size, string_size, true);
+}
+
+bool pjv_table_append_owned_bytes_n(pjv_table *rows, pjv_key key, const pjv_param *param,
+                                    pjv_bytes bytes, uint32_t write_threshold,
+                                    size_t group_size, size_t key_size)
+{
+    pjv_value value = { .type = PJV_BYTES, .as.bytes = bytes };
+    return table_append_n(rows, key, param, value, write_threshold, group_size, key_size, 0, false);
 }
 
 void pjv_table_release(pjv_table *drop, const pjv_table *keep)
@@ -217,7 +254,8 @@ void pjv_table_release(pjv_table *drop, const pjv_table *keep)
     size_t j = 0;
     for (size_t i = 0; i < drop->count; ++i) {
         const pjv_record *row = &drop->items[i];
-        if (!row->owns_key && row->value.type != PJV_STRING) {
+        const void *data = owned_data(&row->value);
+        if (!row->owns_key && !data) {
             continue;
         }
         const pjv_record *shared = NULL;
@@ -229,10 +267,9 @@ void pjv_table_release(pjv_table *drop, const pjv_table *keep)
                 shared = &keep->items[j];
             }
         }
-        if (row->value.type == PJV_STRING &&
-            (!shared || shared->value.type != PJV_STRING ||
-             shared->value.as.string != row->value.as.string)) {
-            pjv_mem_free((void *)row->value.as.string);
+        if (data && (!shared || shared->value.type != row->value.type ||
+                     owned_data(&shared->value) != data)) {
+            pjv_mem_free((void *)data);
         }
         if (row->owns_key && (!shared || shared->key.group != row->key.group)) {
             pjv_mem_free((void *)row->key.group);
@@ -301,7 +338,8 @@ pjv_status pjv_table_stage(const pjv_table *old, const pjv_record *edits,
             }
             if (previous && pjv_value_equal(&row.value, &previous->value)) {
                 row.value = previous->value;
-            } else if (!own_value(&row.value)) {
+            } else if (!own_value(&row.value, row.value.type == PJV_STRING ?
+                                             strlen(row.value.as.string) : 0)) {
                 pjv_table_release(next, old);
                 return PJV_NO_MEMORY;
             }
@@ -412,12 +450,17 @@ static bool valid_param(const pjv_param *param, const char *validated_group)
     if (!pjv_has_key(param->key) ||
         (param->key.group != validated_group && !pjv_utf8_valid(param->key.group)) ||
         !pjv_utf8_valid(param->key.key) ||
-        (param->type != PJV_BOOL && param->type != PJV_NUMBER && param->type != PJV_STRING)) {
+        (param->type != PJV_BOOL && param->type != PJV_NUMBER &&
+         param->type != PJV_STRING && param->type != PJV_BYTES)) {
         return false;
     }
     const pjv_bounds *bounds = param->bounds;
     if (((bounds || param->integer_only) && param->type != PJV_NUMBER) ||
         (bounds && (!isfinite(bounds->min) || !isfinite(bounds->max) || bounds->min > bounds->max))) {
+        return false;
+    }
+    if (param->type == PJV_BYTES ?
+        (!param->bytes_length || param->bytes_length > PJV_MAX_BYTES_LENGTH) : param->bytes_length != 0) {
         return false;
     }
     const pjv_value *value = &param->default_value;
@@ -538,6 +581,14 @@ static pjv_status hash_default(defaults_hash *hash, pjv_key key, pjv_value value
     case PJV_STRING:
         hash_byte(hash, 3);
         hash_text(hash, value.as.string);
+        break;
+    case PJV_BYTES:
+        hash_byte(hash, 4);
+        hash_byte(hash, (unsigned)(value.as.bytes.length >> 8));
+        hash_byte(hash, (unsigned)(value.as.bytes.length & 0xff));
+        for (size_t i = 0; i < value.as.bytes.length; ++i) {
+            hash_byte(hash, value.as.bytes.data[i]);
+        }
         break;
     default:
         return PJV_FORMAT_ERROR;

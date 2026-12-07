@@ -2,7 +2,7 @@
 
 PJV_SCHEMA(
     (.name = "display",
-     .default_id = "demo-display-v1",
+     .default_id = "demo-display-v2",
      .restricted_write = false),
 
     PJV_ROW_NUMBER(display, brightness, 5, PJV_NO_BOUNDS)
@@ -12,6 +12,10 @@ PJV_SCHEMA(
     PJV_ROW_INTEGER(display, idle_dim_s, 30, PJV_BOUNDS(0, 3600))
     PJV_ROW_INTEGER(display, idle_off_s, 120, PJV_BOUNDS(0, 3600))
     PJV_ROW_BOOL(display, show_seconds, false)
+
+    PJV_ROW_BYTES(panel, correction_table, 45, panel_correction_default)
+    PJV_ROW_BYTES(panel, id, 8, panel_id_default)
+    PJV_ROW_BYTES(panel, profile_id, 16, panel_profile_default)
 )
 
 #undef PJV_SCHEMA_SYMBOL

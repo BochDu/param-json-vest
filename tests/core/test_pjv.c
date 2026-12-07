@@ -701,7 +701,7 @@ static void test_invalid_snapshots_and_config(void)
 {
     static const char *const invalid[] = {
         "{}",
-        "{\"format\":2,\"default_id\":\"v1\",\"groups\":{}}",
+        "{\"format\":3,\"default_id\":\"v1\",\"groups\":{}}",
         "{\"format\":1.00000000000000001,\"default_id\":\"v1\",\"groups\":{}}",
         "{\"format\":1,\"default_id\":\"v1\",\"groups\":{},\"unexpected\":true}",
         "{\"format\":1,\"default_id\":\"v1\",\"groups\":{}} trailing",
@@ -1394,11 +1394,151 @@ static void test_api_cases(void)
     test_read_write_rules();
 }
 
+static const uint8_t default8[8] = { 0, 0xff, 0, 0x12 };
+static const uint8_t default16[16] = { [15] = 0xfe };
+static const uint8_t default45[45] = { [44] = 0x81 };
+
+#define PJV_SCHEMA_EMIT PJV_SCHEMA_DEFINE
+#define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(fixed_bytes)
+PJV_SCHEMA(
+    (.path = APP, .default_id = "fixed-bytes"),
+    PJV_ROW_BYTES(device, blob16, 16, default16)
+    PJV_ROW_BYTES(device, blob45, 45, default45)
+    PJV_ROW_BYTES(device, blob8, 8, default8)
+)
+#undef PJV_SCHEMA_SYMBOL
+#undef PJV_SCHEMA_EMIT
+
+static void bytes_are(const pjv *ctx, pjv_ref ref, const uint8_t *expected, size_t length)
+{
+    pjv_bytes actual;
+    EXPECT(pjv_get_bytes(ctx, ref, &actual), PJV_OK);
+    CHECK(actual.length == length && !memcmp(actual.data, expected, length));
+}
+
+static void test_fixed_bytes(void)
+{
+    const pjv_file_config schema = PJV_SCHEMA_FILE(fixed_bytes);
+    const pjv_ref ref8 = { APP, { "device", "blob8" } };
+    const pjv_ref ref16 = { APP, { "device", "blob16" } };
+    const pjv_ref ref45 = { APP, { "device", "blob45" } };
+    store db = {0};
+    pjv_config cfg = config_for(&db, 1);
+    cfg.file_list.ptr = &schema;
+    pjv *ctx = open_config(&cfg);
+    bytes_are(ctx, ref8, default8, sizeof(default8));
+    bytes_are(ctx, ref16, default16, sizeof(default16));
+    bytes_are(ctx, ref45, default45, sizeof(default45));
+    const char *text = NULL;
+    EXPECT(pjv_get_string(ctx, ref8, &text), PJV_VALIDATION_FAILED);
+    CHECK(!text);
+
+    uint8_t data45[46] = { [1] = 0xff, [44] = 0xee };
+    const uint8_t data8[8] = { [7] = 0xa1 };
+    const pjv_bytes value45 = { data45, 45 };
+    const pjv_bytes value8 = { data8, sizeof(data8) };
+    pjv_entry batch[] = {
+        { ref8, pjv_value_bytes(value8) },
+        { ref45, pjv_value_bytes((pjv_bytes){ data45, 44 }) }
+    };
+    EXPECT(pjv_write_batch(ctx, "service", batch, COUNT(batch)), PJV_VALIDATION_FAILED);
+    EXPECT(pjv_write_bytes(ctx, ref45, "service", (pjv_bytes){ data45, 46 }), PJV_VALIDATION_FAILED);
+    EXPECT(pjv_write_bytes(ctx, ref45, "service", (pjv_bytes){ data45, 0 }), PJV_VALIDATION_FAILED);
+    EXPECT(pjv_write_bytes(ctx, ref45, "service", (pjv_bytes){ NULL, 45 }), PJV_INVALID_ARGUMENT);
+    EXPECT(pjv_write_string(ctx, ref45, "service", "not bytes"), PJV_VALIDATION_FAILED);
+    CHECK(!db.attempts[0]);
+    bytes_are(ctx, ref8, default8, sizeof(default8));
+    bytes_are(ctx, ref45, default45, sizeof(default45));
+
+    batch[1].value = pjv_value_bytes(value45);
+    EXPECT(pjv_write_batch(ctx, "service", batch, COUNT(batch)), PJV_OK);
+    EXPECT(pjv_write_batch(ctx, "service", batch, COUNT(batch)), PJV_OK);
+    CHECK(db.attempts[0] == 1);
+    EXPECT(pjv_write_bytes(ctx, ref45, "worker", value45), PJV_DENIED);
+    EXPECT(pjv_reset_threshold(ctx, APP, ref45.key), PJV_OK);
+    data45[44] = 0xa2;
+    db.fail_write = true;
+    EXPECT(pjv_write_bytes(ctx, ref45, "worker", value45), PJV_STORAGE_ERROR);
+    data45[44] = 0xee;
+    bytes_are(ctx, ref45, data45, 45);
+    bytes_are(ctx, ref8, data8, sizeof(data8));
+    pjv_close(ctx);
+
+#if PJV_BINARY_SNAPSHOT
+    CHECK((unsigned char)db.data[0][4] == 1 && (unsigned char)db.data[0][8] == 1);
+#else
+    CHECK(strstr(db.data[0], "\"format\":1") && strstr(db.data[0], "\"bytes\":\"00ff"));
+#endif
+    ctx = open_config(&cfg);
+    bytes_are(ctx, ref8, data8, sizeof(data8));
+    bytes_are(ctx, ref16, default16, sizeof(default16));
+    bytes_are(ctx, ref45, data45, 45);
+    pjv_value generic;
+    EXPECT(pjv_get(ctx, ref45, &generic), PJV_OK);
+    CHECK(generic.type == PJV_BYTES && generic.as.bytes.length == 45);
+    data45[44] = 0xa2;
+    CHECK(generic.as.bytes.data[44] == 0xee);
+    db.fail_write = false;
+    EXPECT(pjv_write_bytes(ctx, ref45, "worker", value45), PJV_OK);
+    pjv_bytes saved;
+    EXPECT(pjv_get_bytes(ctx, ref45, &saved), PJV_OK);
+    CHECK(saved.length == value45.length && !memcmp(saved.data, value45.data, saved.length));
+    data45[44] = 0x55;
+    CHECK(saved.data[44] == 0xa2);
+    const size_t writes = db.writes[0];
+    EXPECT(pjv_write_bytes(ctx, ref45, "worker", saved), PJV_OK);
+    CHECK(db.writes[0] == writes);
+    EXPECT(pjv_revert(ctx, APP, PJV_REVERT_ALL, NULL, 0), PJV_OK);
+    bytes_are(ctx, ref45, default45, sizeof(default45));
+    pjv_close(ctx);
+
+    pjv_param params[3];
+    CHECK(schema.param_count == COUNT(params));
+    memcpy(params, schema.params, sizeof(params));
+    pjv_file_config changed_schema = schema;
+    changed_schema.params = params;
+    cfg.file_list.ptr = &changed_schema;
+    const uint8_t new_default45[45] = { [44] = 0x82 };
+    params[1].default_value = pjv_value_bytes((pjv_bytes){ new_default45, sizeof(new_default45) });
+    ctx = open_config(&cfg);
+    bool changed = false;
+    EXPECT(pjv_default_uuid_changed(ctx, APP, &changed), PJV_OK);
+    CHECK(changed);
+    bytes_are(ctx, ref45, default45, sizeof(default45));
+    EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
+    bytes_are(ctx, ref45, new_default45, sizeof(new_default45));
+    pjv_close(ctx);
+
+    params[1].bytes_length = 46;
+    EXPECT(pjv_open(&cfg, &ctx), PJV_INVALID_ARGUMENT);
+    params[1].default_value = (pjv_value){0};
+    EXPECT(pjv_open(&cfg, &ctx), PJV_FORMAT_ERROR);
+    params[1].bytes_length = 0;
+    EXPECT(pjv_open(&cfg, &ctx), PJV_INVALID_ARGUMENT);
+    dispose(&db);
+
+    db = (store){0};
+    params[1].bytes_length = value45.length;
+    ctx = open_config(&cfg);
+    EXPECT(pjv_write_bytes(ctx, ref45, "worker", value45), PJV_OK);
+    pjv_close(ctx);
+
+    params[1].bytes_length = value45.length + 1;
+    EXPECT(pjv_open(&cfg, &ctx), PJV_FORMAT_ERROR);
+    CHECK(!ctx && db.attempts[0] == 1);
+    params[1].bytes_length = 0;
+    params[1].type = PJV_STRING;
+    EXPECT(pjv_open(&cfg, &ctx), PJV_FORMAT_ERROR);
+    CHECK(!ctx && db.attempts[0] == 1);
+    dispose(&db);
+}
+
 static void test_validation_cases(void)
 {
     test_bounds_config();
     test_integer_constraints();
     test_integer_constraint_batch();
+    test_fixed_bytes();
 }
 
 static void test_update_cases(void)

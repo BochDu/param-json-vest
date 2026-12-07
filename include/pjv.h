@@ -39,8 +39,16 @@ typedef enum {
     PJV_NONE = 0, /* An absent default; not a parameter type or writable value. */
     PJV_BOOL,
     PJV_NUMBER,
-    PJV_STRING
+    PJV_STRING,
+    PJV_BYTES
 } pjv_type;
+
+#define PJV_MAX_BYTES_LENGTH UINT16_MAX
+
+typedef struct {
+    const uint8_t *data;
+    size_t length;
+} pjv_bytes;
 
 typedef struct {
     pjv_type type;
@@ -48,6 +56,7 @@ typedef struct {
         bool boolean;
         double number;
         const char *string;
+        pjv_bytes bytes;
     } as;
 } pjv_value;
 
@@ -81,6 +90,7 @@ typedef struct {
     /* Inclusive bounds on built-in defaults, writes, and saved integer-only values. */
     const pjv_bounds *bounds;
     bool integer_only; /* Optional for PJV_NUMBER; require an integral double. */
+    size_t bytes_length; /* Required for PJV_BYTES: 1..PJV_MAX_BYTES_LENGTH; otherwise 0. */
 } pjv_param;
 
 typedef struct {
@@ -138,8 +148,8 @@ typedef struct {
 } pjv_config;
 
 /* Loads snapshots without writing them. A JSON null in a value field or a
-   saved value violating an integer-only parameter's constraints returns
-   PJV_FORMAT_ERROR. An invalid built-in default returns PJV_INVALID_ARGUMENT.
+   saved value violating an integer-only or fixed-length bytes constraint
+   returns PJV_FORMAT_ERROR. An invalid built-in default returns PJV_INVALID_ARGUMENT.
    Keep the configuration alive and unchanged until close.
    For each snapshot a handle may modify, the application must ensure that
    handle is the only writer from open through close, including through path
@@ -160,14 +170,15 @@ void pjv_close(pjv *ctx);
    A known key with neither an explicit nor a current default value returns
    PJV_NO_VALUE. Typed reads return PJV_VALIDATION_FAILED if the effective
    value has a different type. On failure, out is unchanged.
-   Strings are borrowed until the next successful mutation of that file or close.
-   For a shared handle, keep the mutex held while using the string. Copy the
-   string before unlocking if it is needed later or by another thread. */
+   String and byte data are borrowed until the next successful mutation of
+   that file or close. For a shared handle, keep the mutex held while using
+   the data. Copy it before unlocking if needed later or by another thread. */
 pjv_status pjv_get_bool(const pjv *ctx, pjv_ref ref, bool *out);
 pjv_status pjv_get_number(const pjv *ctx, pjv_ref ref, double *out);
 pjv_status pjv_get_string(const pjv *ctx, pjv_ref ref, const char **out);
+pjv_status pjv_get_bytes(const pjv *ctx, pjv_ref ref, pjv_bytes *out);
 /* Use for dynamic reads; inspect out->type before accessing its payload.
-   PJV_STRING results have the same borrowing rules as pjv_get_string. */
+   PJV_STRING and PJV_BYTES results have the same borrowing rules. */
 pjv_status pjv_get(const pjv *ctx, pjv_ref ref, pjv_value *out);
 
 /* Write one explicit value. Single writes follow the same validation,
@@ -175,13 +186,15 @@ pjv_status pjv_get(const pjv *ctx, pjv_ref ref, pjv_value *out);
 pjv_status pjv_write_bool(pjv *ctx, pjv_ref ref, const char *source, bool value);
 pjv_status pjv_write_number(pjv *ctx, pjv_ref ref, const char *source, double value);
 pjv_status pjv_write_string(pjv *ctx, pjv_ref ref, const char *source, const char *value);
+pjv_status pjv_write_bytes(pjv *ctx, pjv_ref ref, const char *source, pjv_bytes value);
 pjv_status pjv_write(pjv *ctx, pjv_ref ref, const char *source, pjv_value value);
 
-/* Build tagged values for generic writes and batch entries. The string
-   constructor borrows its argument; keep inputs valid through the write. */
+/* Build tagged values for generic writes and batch entries. String and byte
+   constructors borrow their inputs; keep them valid through the write. */
 pjv_value pjv_value_bool(bool value);
 pjv_value pjv_value_number(double value);
 pjv_value pjv_value_string(const char *value);
+pjv_value pjv_value_bytes(pjv_bytes value);
 
 /* Atomically write entries to the file named by the first entry. After
    resolving that file, references to another file or empty or duplicate keys
@@ -191,8 +204,8 @@ pjv_value pjv_value_string(const char *value);
    once before parameter lookup, threshold checks, and value validation.
    An unknown source, missing required callback, denied file write, or write
    level below a key's threshold returns PJV_DENIED. A type mismatch or a
-   violation of numeric bounds or an integer-only constraint returns
-   PJV_VALIDATION_FAILED.
+   violation of numeric bounds, integer-only, or fixed byte length constraints
+   returns PJV_VALIDATION_FAILED. Byte data must not be NULL.
    With count == 0 and a valid ctx, validate only source, ignoring entries.
    No authorization or storage commit occurs. */
 pjv_status pjv_write_batch(pjv *ctx, const char *source, const pjv_entry *entries, size_t count);

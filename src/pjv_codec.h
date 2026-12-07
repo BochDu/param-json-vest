@@ -3,7 +3,14 @@
 
 #include "pjv_state.h"
 
-enum { FILE_FORMAT = 1 };
+enum { PJV_FORMAT_V1 = 1 };
+
+static inline bool pjv_saved_value_matches(const pjv_param *param, const pjv_value *value)
+{
+    return !param ||
+           (!param->integer_only && param->type != PJV_BYTES && value->type != PJV_BYTES) ||
+           pjv_param_value_matches(param, value);
+}
 
 typedef struct {
     size_t defaults;

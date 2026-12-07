@@ -32,6 +32,7 @@
 #include "pjv_mem.h"
 
 #include <inttypes.h>
+#include <limits.h>
 
 #define PARSON_IMPL_VERSION_MAJOR 1
 #define PARSON_IMPL_VERSION_MINOR 5
@@ -1162,6 +1163,13 @@ static JSON_Value * parse_null_value(const char **string, JSON_Parse_Context *co
 
 /* Serialization */
 
+#define ADD_WRITTEN(count) do {\
+    if ((count) > INT_MAX - written_total) {\
+        return -1;\
+    }\
+    written_total += (count);\
+} while (0)
+
 /*  APPEND_STRING() is only called on string literals.
     It's a bit hacky because it makes plenty of assumptions about the external state
     and should eventually be tidied up into a function (same goes for APPEND_INDENT)
@@ -1173,7 +1181,7 @@ static JSON_Value * parse_null_value(const char **string, JSON_Parse_Context *co
                                     buf[written] = '\0';\
                                     buf += written;\
                                 }\
-                                written_total += written;\
+                                ADD_WRITTEN(written);\
                             } while (0)
 
 #define APPEND_INDENT(level) do {\
@@ -1214,7 +1222,7 @@ static int json_serialize_to_buffer_r(const JSON_Value *value, char *buf, int le
                 if (buf != NULL) {
                     buf += written;
                 }
-                written_total += written;
+                ADD_WRITTEN(written);
                 if (i < (count - 1)) {
                     APPEND_STRING(",");
                 }
@@ -1250,7 +1258,7 @@ static int json_serialize_to_buffer_r(const JSON_Value *value, char *buf, int le
                 if (buf != NULL) {
                     buf += written;
                 }
-                written_total += written;
+                ADD_WRITTEN(written);
                 APPEND_STRING(":");
                 if (is_pretty) {
                     APPEND_STRING(" ");
@@ -1263,7 +1271,7 @@ static int json_serialize_to_buffer_r(const JSON_Value *value, char *buf, int le
                 if (buf != NULL) {
                     buf += written;
                 }
-                written_total += written;
+                ADD_WRITTEN(written);
                 if (i < (count - 1)) {
                     APPEND_STRING(",");
                 }
@@ -1289,7 +1297,7 @@ static int json_serialize_to_buffer_r(const JSON_Value *value, char *buf, int le
             if (buf != NULL) {
                 buf += written;
             }
-            written_total += written;
+            ADD_WRITTEN(written);
             return written_total;
         case JSONBoolean:
             if (json_value_get_boolean(value)) {
@@ -1319,7 +1327,7 @@ static int json_serialize_to_buffer_r(const JSON_Value *value, char *buf, int le
             if (buf != NULL) {
                 buf += written;
             }
-            written_total += written;
+            ADD_WRITTEN(written);
             return written_total;
         case JSONNull:
             APPEND_STRING("null");
@@ -1390,7 +1398,7 @@ static int json_serialize_string(const char *string, size_t len, char *buf) {
                     buf[0] = c;
                     buf += 1;
                 }
-                written_total += 1;
+                ADD_WRITTEN(1);
                 break;
         }
     }
@@ -1398,6 +1406,7 @@ static int json_serialize_string(const char *string, size_t len, char *buf) {
     return written_total;
 }
 
+#undef ADD_WRITTEN
 #undef APPEND_STRING
 #undef APPEND_INDENT
 
@@ -1874,7 +1883,7 @@ JSON_Value * json_value_deep_copy(const JSON_Value *value) {
 size_t json_serialization_size(const JSON_Value *value) {
     char num_buf[PARSON_NUM_BUF_SIZE]; /* recursively allocating buffer on stack is a bad idea, so let's do it only once */
     int res = json_serialize_to_buffer_r(value, NULL, 0, PARSON_FALSE, num_buf);
-    return res < 0 ? 0 : (size_t)(res) + 1;
+    return res < 0 || (uintmax_t)res >= SIZE_MAX ? 0 : (size_t)res + 1;
 }
 
 JSON_Status json_serialize_to_buffer(const JSON_Value *value, char *buf, size_t buf_size_in_bytes) {
@@ -1913,7 +1922,7 @@ char * json_serialize_to_string(const JSON_Value *value) {
 size_t json_serialization_size_pretty(const JSON_Value *value) {
     char num_buf[PARSON_NUM_BUF_SIZE]; /* recursively allocating buffer on stack is a bad idea, so let's do it only once */
     int res = json_serialize_to_buffer_r(value, NULL, 0, PARSON_TRUE, num_buf);
-    return res < 0 ? 0 : (size_t)(res) + 1;
+    return res < 0 || (uintmax_t)res >= SIZE_MAX ? 0 : (size_t)res + 1;
 }
 
 JSON_Status json_serialize_to_buffer_pretty(const JSON_Value *value, char *buf, size_t buf_size_in_bytes) {

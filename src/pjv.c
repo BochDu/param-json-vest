@@ -188,6 +188,19 @@ pjv_status pjv_get_string(const pjv *ctx, pjv_ref ref, const char **out)
     return status;
 }
 
+pjv_status pjv_get_bytes(const pjv *ctx, pjv_ref ref, pjv_bytes *out)
+{
+    if (!out) {
+        return PJV_INVALID_ARGUMENT;
+    }
+    pjv_value value;
+    pjv_status status = get_typed(ctx, ref, PJV_BYTES, &value);
+    if (status == PJV_OK) {
+        *out = value.as.bytes;
+    }
+    return status;
+}
+
 /* Access control and parameter writes */
 
 static const pjv_source *find_source(const pjv_config *config, const char *name)
@@ -374,6 +387,11 @@ pjv_value pjv_value_string(const char *value)
     return (pjv_value){ .type = PJV_STRING, .as.string = value };
 }
 
+pjv_value pjv_value_bytes(pjv_bytes value)
+{
+    return (pjv_value){ .type = PJV_BYTES, .as.bytes = value };
+}
+
 pjv_status pjv_write(pjv *ctx, pjv_ref ref, const char *source, pjv_value value)
 {
     const pjv_entry entry = { ref, value };
@@ -393,6 +411,11 @@ pjv_status pjv_write_number(pjv *ctx, pjv_ref ref, const char *source, double va
 pjv_status pjv_write_string(pjv *ctx, pjv_ref ref, const char *source, const char *value)
 {
     return pjv_write(ctx, ref, source, pjv_value_string(value));
+}
+
+pjv_status pjv_write_bytes(pjv *ctx, pjv_ref ref, const char *source, pjv_bytes value)
+{
+    return pjv_write(ctx, ref, source, pjv_value_bytes(value));
 }
 
 /* File maintenance */
