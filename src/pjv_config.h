@@ -17,6 +17,14 @@
 #error "Set PJV_HOST_CONVERTER consistently in pjv_config.h or in global C compiler flags"
 #endif
 
+/* Set to 1 to enable the optional mutex callbacks in pjv_config. */
+#ifndef PJV_ENABLE_LOCKING
+#define PJV_ENABLE_LOCKING 0
+#endif
+#if PJV_ENABLE_LOCKING != 0 && PJV_ENABLE_LOCKING != 1
+#error "PJV_ENABLE_LOCKING must be 0 or 1"
+#endif
+
 #define PJV_SNAPSHOT_EXTENSION "bin"
 
 #endif

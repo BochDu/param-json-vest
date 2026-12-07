@@ -165,9 +165,13 @@ static void number_is(const pjv *ctx, const char *file, pjv_key key, double n)
 
 static void string_is(const pjv *ctx, const char *file, pjv_key key, const char *s)
 {
-    const char *value;
-    EXPECT(pjv_get_string(ctx, ((pjv_ref){ file, key }), &value), PJV_OK);
-    CHECK(!strcmp(value, s));
+    const size_t capacity = strlen(s) + 1;
+    char *value = malloc(capacity);
+    CHECK(value);
+    size_t size;
+    EXPECT(pjv_get_string(ctx, ((pjv_ref){ file, key }), value, capacity, &size), PJV_OK);
+    CHECK(size == capacity && !memcmp(value, s, size));
+    free(value);
 }
 
 static void test_read_write_rules(void)
@@ -220,11 +224,12 @@ static void test_read_write_rules(void)
     EXPECT(set_string(ctx, APP, TITLE, "worker", text), PJV_OK);
     EXPECT(set_string(ctx, APP, TITLE, "worker", NULL), PJV_INVALID_ARGUMENT);
     CHECK(db.attempts[0] == 5);
-    const char *borrowed;
-    EXPECT(pjv_get_string(ctx, (pjv_ref){ APP, TITLE }, &borrowed), PJV_OK);
+    pjv_value borrowed;
+    EXPECT(pjv_get(ctx, (pjv_ref){ APP, TITLE }, &borrowed), PJV_OK);
+    CHECK(borrowed.type == PJV_STRING);
     db.fail_write = true;
     EXPECT(set_string(ctx, APP, TITLE, "admin", "failed"), PJV_STORAGE_ERROR);
-    CHECK(!strcmp(borrowed, text));
+    CHECK(!strcmp(borrowed.as.string, text));
     EXPECT(set_number(ctx, APP, VOLUME, "admin", 7), PJV_STORAGE_ERROR);
     number_is(ctx, APP, VOLUME, 10);
     CHECK(db.writes[0] == 5);
@@ -620,18 +625,18 @@ static void test_business_api(void)
     number_is(ctx, settings, VOLUME, 5);
 
     bool flag = true;
-    const char sentinel[] = "unchanged";
-    const char *text = sentinel;
+    char text[] = "unchanged";
+    size_t text_size = 99;
     double number = -1;
     EXPECT(pjv_get_bool(ctx, volume, &flag), PJV_VALIDATION_FAILED);
     EXPECT(pjv_get_number(ctx, screen, &number), PJV_VALIDATION_FAILED);
-    EXPECT(pjv_get_string(ctx, volume, &text), PJV_VALIDATION_FAILED);
-    EXPECT(pjv_get_string(ctx, unset, &text), PJV_NO_VALUE);
+    EXPECT(pjv_get_string(ctx, volume, text, sizeof(text), &text_size), PJV_VALIDATION_FAILED);
+    EXPECT(pjv_get_string(ctx, unset, text, sizeof(text), &text_size), PJV_NO_VALUE);
     EXPECT(pjv_get_number(ctx, (pjv_ref){ APP, VOLUME }, &number), PJV_NOT_FOUND);
-    CHECK(flag && number == -1 && text == sentinel);
+    CHECK(flag && number == -1 && text_size == 99 && !strcmp(text, "unchanged"));
     EXPECT(pjv_get_bool(ctx, screen, NULL), PJV_INVALID_ARGUMENT);
     EXPECT(pjv_get_number(ctx, volume, NULL), PJV_INVALID_ARGUMENT);
-    EXPECT(pjv_get_string(ctx, (pjv_ref){ settings, TITLE }, NULL), PJV_INVALID_ARGUMENT);
+    EXPECT(pjv_get_string(ctx, (pjv_ref){ settings, TITLE }, NULL, sizeof(text), &text_size), PJV_INVALID_ARGUMENT);
 
     EXPECT(pjv_get(ctx, screen, &value), PJV_OK);
     CHECK(value.type == PJV_BOOL && value.as.boolean);
@@ -1186,9 +1191,10 @@ PJV_SCHEMA(
 
 static void bytes_are(const pjv *ctx, pjv_ref ref, const uint8_t *expected, size_t length)
 {
-    pjv_bytes actual;
-    EXPECT(pjv_get_bytes(ctx, ref, &actual), PJV_OK);
-    CHECK(actual.length == length && !memcmp(actual.data, expected, length));
+    uint8_t actual[sizeof(default45)];
+    size_t size;
+    EXPECT(pjv_get_bytes(ctx, ref, actual, sizeof(actual), &size), PJV_OK);
+    CHECK(size == length && !memcmp(actual, expected, length));
 }
 
 static void test_fixed_bytes(void)
@@ -1204,9 +1210,9 @@ static void test_fixed_bytes(void)
     bytes_are(ctx, ref8, default8, sizeof(default8));
     bytes_are(ctx, ref16, default16, sizeof(default16));
     bytes_are(ctx, ref45, default45, sizeof(default45));
-    const char *text = NULL;
-    EXPECT(pjv_get_string(ctx, ref8, &text), PJV_VALIDATION_FAILED);
-    CHECK(!text);
+    size_t text_size = 0;
+    EXPECT(pjv_get_string(ctx, ref8, NULL, 0, &text_size), PJV_VALIDATION_FAILED);
+    CHECK(text_size == 0);
 
     uint8_t data45[46] = { [1] = 0xff, [44] = 0xee };
     const uint8_t data8[8] = { [7] = 0xa1 };
@@ -1251,13 +1257,14 @@ static void test_fixed_bytes(void)
     CHECK(generic.as.bytes.data[44] == 0xee);
     db.fail_write = false;
     EXPECT(pjv_write_bytes(ctx, ref45, "worker", value45), PJV_OK);
-    pjv_bytes saved;
-    EXPECT(pjv_get_bytes(ctx, ref45, &saved), PJV_OK);
-    CHECK(saved.length == value45.length && !memcmp(saved.data, value45.data, saved.length));
+    uint8_t saved[sizeof(default45)];
+    size_t saved_size;
+    EXPECT(pjv_get_bytes(ctx, ref45, saved, sizeof(saved), &saved_size), PJV_OK);
+    CHECK(saved_size == value45.length && !memcmp(saved, value45.data, saved_size));
     data45[44] = 0x55;
-    CHECK(saved.data[44] == 0xa2);
+    CHECK(saved[44] == 0xa2);
     const size_t writes = db.writes[0];
-    EXPECT(pjv_write_bytes(ctx, ref45, "worker", saved), PJV_OK);
+    EXPECT(pjv_write_bytes(ctx, ref45, "worker", (pjv_bytes){ saved, saved_size }), PJV_OK);
     CHECK(db.writes[0] == writes);
     EXPECT(pjv_revert(ctx, APP, PJV_REVERT_ALL, NULL, 0), PJV_OK);
     bytes_are(ctx, ref45, default45, sizeof(default45));

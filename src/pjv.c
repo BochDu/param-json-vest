@@ -3,7 +3,6 @@
 #include "pjv_state.h"
 #include "pjv_store.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,6 +10,46 @@ struct pjv {
     const pjv_config *config;
     pjv_file_state files[];
 };
+
+static inline void lock_config(const pjv_config *config)
+{
+#if PJV_ENABLE_LOCKING
+    if (config && config->mutex.lock) {
+        config->mutex.lock(config->mutex.user);
+    }
+#else
+    (void)config;
+#endif
+}
+
+static inline void unlock_config(const pjv_config *config)
+{
+#if PJV_ENABLE_LOCKING
+    if (config && config->mutex.unlock) {
+        config->mutex.unlock(config->mutex.user);
+    }
+#else
+    (void)config;
+#endif
+}
+
+static inline void lock_instance(const pjv *ctx)
+{
+#if PJV_ENABLE_LOCKING
+    lock_config(ctx ? ctx->config : NULL);
+#else
+    (void)ctx;
+#endif
+}
+
+static inline void unlock_instance(const pjv *ctx)
+{
+#if PJV_ENABLE_LOCKING
+    unlock_config(ctx ? ctx->config : NULL);
+#else
+    (void)ctx;
+#endif
+}
 
 static const char *file_name(const pjv_file_config *file)
 {
@@ -51,6 +90,11 @@ static bool valid_config(const pjv_config *config)
         (config->source_list.count && !config->source_list.ptr)) {
         return false;
     }
+#if PJV_ENABLE_LOCKING
+    if ((config->mutex.lock == NULL) != (config->mutex.unlock == NULL)) {
+        return false;
+    }
+#endif
     for (size_t i = 0; i < config->source_list.count; ++i) {
         const char *name = config->source_list.ptr[i].name;
         if (!pjv_has_text(name)) {
@@ -91,15 +135,16 @@ static pjv_status load_files(pjv *ctx)
     return PJV_OK;
 }
 
-pjv_status pjv_open(const pjv_config *config, pjv **out)
+static void release_instance(pjv *ctx)
 {
-    if (!out) {
-        return PJV_INVALID_ARGUMENT;
+    for (size_t i = 0; i < ctx->config->file_list.count; ++i) {
+        pjv_state_release(&ctx->files[i]);
     }
-    *out = NULL;
-    if (!valid_config(config)) {
-        return PJV_INVALID_ARGUMENT;
-    }
+    pjv_mem_free(ctx);
+}
+
+static pjv_status open_instance(const pjv_config *config, pjv **out)
+{
     const size_t file_count = config->file_list.count;
     if (file_count > (SIZE_MAX - sizeof(pjv)) / sizeof(pjv_file_state)) {
         return PJV_NO_MEMORY;
@@ -114,11 +159,26 @@ pjv_status pjv_open(const pjv_config *config, pjv **out)
     ctx->config = config;
     pjv_status status = load_files(ctx);
     if (status != PJV_OK) {
-        pjv_close(ctx);
+        release_instance(ctx);
         return status;
     }
     *out = ctx;
     return PJV_OK;
+}
+
+pjv_status pjv_open(const pjv_config *config, pjv **out)
+{
+    if (!out) {
+        return PJV_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    if (!valid_config(config)) {
+        return PJV_INVALID_ARGUMENT;
+    }
+    lock_config(config);
+    pjv_status status = open_instance(config, out);
+    unlock_config(config);
+    return status;
 }
 
 void pjv_close(pjv *ctx)
@@ -126,15 +186,15 @@ void pjv_close(pjv *ctx)
     if (!ctx) {
         return;
     }
-    for (size_t i = 0; i < ctx->config->file_list.count; ++i) {
-        pjv_state_release(&ctx->files[i]);
-    }
-    pjv_mem_free(ctx);
+    const pjv_config *config = ctx->config;
+    lock_config(config);
+    release_instance(ctx);
+    unlock_config(config);
 }
 
 /* Parameter reads */
 
-pjv_status pjv_get(const pjv *ctx, pjv_ref ref, pjv_value *out)
+static pjv_status get_unlocked(const pjv *ctx, pjv_ref ref, pjv_value *out)
 {
     if (!out || !pjv_has_key(ref.key)) {
         return PJV_INVALID_ARGUMENT;
@@ -144,9 +204,17 @@ pjv_status pjv_get(const pjv *ctx, pjv_ref ref, pjv_value *out)
     return status == PJV_OK ? pjv_state_get(&ctx->files[index], ref.key, out) : status;
 }
 
+pjv_status pjv_get(const pjv *ctx, pjv_ref ref, pjv_value *out)
+{
+    lock_instance(ctx);
+    pjv_status status = get_unlocked(ctx, ref, out);
+    unlock_instance(ctx);
+    return status;
+}
+
 static pjv_status get_typed(const pjv *ctx, pjv_ref ref, pjv_type type, pjv_value *value)
 {
-    pjv_status status = pjv_get(ctx, ref, value);
+    pjv_status status = get_unlocked(ctx, ref, value);
     return status == PJV_OK && value->type != type ? PJV_VALIDATION_FAILED : status;
 }
 
@@ -156,10 +224,12 @@ pjv_status pjv_get_bool(const pjv *ctx, pjv_ref ref, bool *out)
         return PJV_INVALID_ARGUMENT;
     }
     pjv_value value;
+    lock_instance(ctx);
     pjv_status status = get_typed(ctx, ref, PJV_BOOL, &value);
     if (status == PJV_OK) {
         *out = value.as.boolean;
     }
+    unlock_instance(ctx);
     return status;
 }
 
@@ -169,37 +239,46 @@ pjv_status pjv_get_number(const pjv *ctx, pjv_ref ref, double *out)
         return PJV_INVALID_ARGUMENT;
     }
     pjv_value value;
+    lock_instance(ctx);
     pjv_status status = get_typed(ctx, ref, PJV_NUMBER, &value);
     if (status == PJV_OK) {
         *out = value.as.number;
     }
+    unlock_instance(ctx);
     return status;
 }
 
-pjv_status pjv_get_string(const pjv *ctx, pjv_ref ref, const char **out)
+static pjv_status get_copy(const pjv *ctx, pjv_ref ref, pjv_type type,
+                           void *buffer, size_t capacity, size_t *size)
 {
-    if (!out) {
+    if (!size || (!buffer && capacity)) {
         return PJV_INVALID_ARGUMENT;
     }
     pjv_value value;
-    pjv_status status = get_typed(ctx, ref, PJV_STRING, &value);
+    lock_instance(ctx);
+    pjv_status status = get_typed(ctx, ref, type, &value);
     if (status == PJV_OK) {
-        *out = value.as.string;
+        const void *data = type == PJV_STRING ? (const void *)value.as.string : value.as.bytes.data;
+        const size_t length = type == PJV_STRING ? strlen(value.as.string) + 1 : value.as.bytes.length;
+        *size = length;
+        if (capacity < length) {
+            status = PJV_BUFFER_TOO_SMALL;
+        } else if (length) {
+            memcpy(buffer, data, length);
+        }
     }
+    unlock_instance(ctx);
     return status;
 }
 
-pjv_status pjv_get_bytes(const pjv *ctx, pjv_ref ref, pjv_bytes *out)
+pjv_status pjv_get_string(const pjv *ctx, pjv_ref ref, char *buffer, size_t capacity, size_t *size)
 {
-    if (!out) {
-        return PJV_INVALID_ARGUMENT;
-    }
-    pjv_value value;
-    pjv_status status = get_typed(ctx, ref, PJV_BYTES, &value);
-    if (status == PJV_OK) {
-        *out = value.as.bytes;
-    }
-    return status;
+    return get_copy(ctx, ref, PJV_STRING, buffer, capacity, size);
+}
+
+pjv_status pjv_get_bytes(const pjv *ctx, pjv_ref ref, uint8_t *buffer, size_t capacity, size_t *size)
+{
+    return get_copy(ctx, ref, PJV_BYTES, buffer, capacity, size);
 }
 
 /* Access control and parameter writes */
@@ -330,7 +409,7 @@ static pjv_status write_sorted(const pjv_storage *storage, pjv_file_state *file,
     return status;
 }
 
-pjv_status pjv_write_batch(pjv *ctx, const char *source, const pjv_entry *entries, size_t count)
+static pjv_status write_batch_unlocked(pjv *ctx, const char *source, const pjv_entry *entries, size_t count)
 {
     if (!ctx || !pjv_has_text(source) || (count && !entries)) {
         return PJV_INVALID_ARGUMENT;
@@ -390,6 +469,14 @@ pjv_status pjv_write_batch(pjv *ctx, const char *source, const pjv_entry *entrie
         status = pjv_store_apply(&config->storage, file, edits, next);
     }
     pjv_mem_free(edits);
+    return status;
+}
+
+pjv_status pjv_write_batch(pjv *ctx, const char *source, const pjv_entry *entries, size_t count)
+{
+    lock_instance(ctx);
+    pjv_status status = write_batch_unlocked(ctx, source, entries, count);
+    unlock_instance(ctx);
     return status;
 }
 
@@ -458,10 +545,12 @@ pjv_status pjv_default_id_changed(const pjv *ctx, const char *name, bool *change
         return PJV_INVALID_ARGUMENT;
     }
     const pjv_file_state *file;
+    lock_instance(ctx);
     pjv_status status = lookup_snapshot(ctx, name, &file);
     if (status == PJV_OK) {
         *changed = file->disk_default_id && strcmp(file->disk_default_id, file->config->default_id);
     }
+    unlock_instance(ctx);
     return status;
 }
 
@@ -483,51 +572,57 @@ static bool saved_defaults_match(const pjv_file_state *file)
     return index == saved->count;
 }
 
+static pjv_status compare_default_uuid(const pjv_file_state *file, bool *changed)
+{
+    char firmware_uuid[PJV_UUID_SIZE];
+    pjv_status status = pjv_state_defaults_uuid(file, false, firmware_uuid);
+    if (status != PJV_OK) {
+        return status;
+    }
+    if (!file->disk_default_id) {
+        *changed = false;
+        return PJV_OK;
+    }
+
+    char saved_uuid[PJV_UUID_SIZE];
+    status = pjv_state_defaults_uuid(file, true, saved_uuid);
+    if (status != PJV_OK) {
+        return status;
+    }
+    /* A UUID match must not hide an actual value change. */
+    *changed = strcmp(saved_uuid, firmware_uuid) || !saved_defaults_match(file);
+    return PJV_OK;
+}
+
 pjv_status pjv_default_uuid_changed(const pjv *ctx, const char *name, bool *changed)
 {
     if (!changed) {
         return PJV_INVALID_ARGUMENT;
     }
     const pjv_file_state *file;
+    lock_instance(ctx);
     pjv_status status = lookup_snapshot(ctx, name, &file);
-    if (status != PJV_OK) {
-        return status;
+    if (status == PJV_OK) {
+        status = compare_default_uuid(file, changed);
     }
-
-    char firmware_uuid[PJV_UUID_SIZE], saved_uuid[PJV_UUID_SIZE];
-    status = pjv_state_defaults_uuid(file, false, firmware_uuid);
-    if (status != PJV_OK) {
-        return status;
-    }
-    const char *snapshot_uuid = firmware_uuid;
-    bool differs = false;
-    if (file->disk_default_id) {
-        status = pjv_state_defaults_uuid(file, true, saved_uuid);
-        if (status != PJV_OK) {
-            return status;
-        }
-        snapshot_uuid = saved_uuid;
-        /* A UUID match must not hide an actual value change. */
-        differs = strcmp(snapshot_uuid, firmware_uuid) || !saved_defaults_match(file);
-    }
-    *changed = differs;
-    printf("[pjv] %s defaults: saved_uuid=%s, firmware_uuid=%s, changed=%s\n",
-           file_name(file->config), snapshot_uuid, firmware_uuid, *changed ? "yes" : "no");
-    return PJV_OK;
+    unlock_instance(ctx);
+    return status;
 }
 
 pjv_status pjv_sync_defaults(pjv *ctx, const char *name)
 {
     pjv_file_state *file;
+    lock_instance(ctx);
     pjv_status status = lookup_file(ctx, name, &file);
-    if (status != PJV_OK) {
-        return status;
+    if (status == PJV_OK) {
+        status = pjv_store_sync_defaults(&ctx->config->storage, file);
     }
-    return pjv_store_sync_defaults(&ctx->config->storage, file);
+    unlock_instance(ctx);
+    return status;
 }
 
-pjv_status pjv_revert(pjv *ctx, const char *name, pjv_revert_mode mode,
-                      const pjv_key *keys, size_t count)
+static pjv_status revert_unlocked(pjv *ctx, const char *name, pjv_revert_mode mode,
+                                  const pjv_key *keys, size_t count)
 {
     if ((mode != PJV_REVERT_LIST && mode != PJV_REVERT_EXCEPT_LIST && mode != PJV_REVERT_ALL) ||
         (count && !keys) || (mode == PJV_REVERT_ALL && (keys || count))) {
@@ -552,7 +647,16 @@ pjv_status pjv_revert(pjv *ctx, const char *name, pjv_revert_mode mode,
     return pjv_store_revert(&ctx->config->storage, file, mode, keys, count);
 }
 
-pjv_status pjv_reset_threshold(pjv *ctx, const char *name, pjv_key key)
+pjv_status pjv_revert(pjv *ctx, const char *name, pjv_revert_mode mode,
+                      const pjv_key *keys, size_t count)
+{
+    lock_instance(ctx);
+    pjv_status status = revert_unlocked(ctx, name, mode, keys, count);
+    unlock_instance(ctx);
+    return status;
+}
+
+static pjv_status reset_threshold_unlocked(pjv *ctx, const char *name, pjv_key key)
 {
     if (!pjv_has_key(key)) {
         return PJV_INVALID_ARGUMENT;
@@ -571,4 +675,12 @@ pjv_status pjv_reset_threshold(pjv *ctx, const char *name, pjv_key key)
     }
     pjv_record edit = { .key = row->key, .value = row->value };
     return pjv_store_apply(&ctx->config->storage, file, &edit, 1);
+}
+
+pjv_status pjv_reset_threshold(pjv *ctx, const char *name, pjv_key key)
+{
+    lock_instance(ctx);
+    pjv_status status = reset_threshold_unlocked(ctx, name, key);
+    unlock_instance(ctx);
+    return status;
 }

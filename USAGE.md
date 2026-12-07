@@ -4,7 +4,7 @@
 
 ## 接入配置
 
-[`pjv_config`](include/pjv.h) 由调用方持有，配置及其引用的数据在整个句柄生命周期内须保持有效且不变。
+[`pjv_config`](src/pjv.h) 由调用方持有，配置及其引用的数据在整个句柄生命周期内须保持有效且不变。
 
 | 配置项 | 用途 |
 | --- | --- |
@@ -44,7 +44,7 @@ PJV_SCHEMA(
 #undef PJV_SCHEMA_EMIT
 ```
 
-将 `PJV_SCHEMA_FILE(machine)` 加入应用的文件配置表，在调用处用 `PJV_KEY(machine, client, connect_timeout_ms)` 获取 `pjv_ref`。`machine` 是 C 符号的短名，不是快照路径；键引用优先使用配置的 `.name`，未配置则使用 `.path`。若路径在运行时设置，请在清单中指定稳定的 `.name`，再为配置表中的副本设置 `.path`。完整接入方式见 [`examples/demo.c`](examples/demo.c)。
+将 `PJV_SCHEMA_FILE(machine)` 加入应用的文件配置表，在调用处用 `PJV_KEY(machine, client, connect_timeout_ms)` 获取 `pjv_ref`。`machine` 是 C 符号的短名，不是快照路径；键引用优先使用配置的 `.name`，未配置则使用 `.path`。若路径在运行时设置，请在清单中指定稳定的 `.name`，再为配置表中的副本设置 `.path`。完整的声明与定义见 [`tests/core/test_schema.c`](tests/core/test_schema.c) 和 [`tests/core/test_schema_def.c`](tests/core/test_schema_def.c)。
 
 声明和定义必须展开完全相同的清单行与顺序：`PJV_KEY` 用声明时生成的索引引用定义中的参数表，不要按编译单元条件增删行。
 
@@ -63,7 +63,7 @@ PJV_SCHEMA(
 
 在 `.def` 中用 `PJV_ROW_BYTES(device, vendor_data, 45, vendor_default)` 声明固定 45 字节；在展开定义的文件中先定义 `static const uint8_t vendor_default[45] = {0};`。手写表可用 `PJV_PARAM_BYTES`，如无默认值则直接配置 `.type = PJV_BYTES` 和 `.bytes_length = 45`。长度单位是字节，不是位。默认数组和写入值必须刚好符合声明长度，不补零、不截断。
 
-字节读写统一用 `pjv_bytes`：`pjv_get_bytes(ctx, ref, &value)` 填充结构体，`pjv_write_bytes(ctx, ref, source, value)` 按值接收结构体，批量写入用 `pjv_value_bytes(value)` 构造条目。实际字节可用 `0xNN` 初始化，例如 `const uint8_t data[] = {0x00, 0xff};`，再用 `pjv_bytes value = { .data = data, .length = sizeof(data) };`。这是两个原始字节，不是字符串 `"0x00ff"`。
+`pjv_get_bytes(ctx, ref, buffer, capacity, &size)` 把原始字节读入调用方的 `uint8_t` 缓冲区；可以按参数的固定长度准备容量。写入时用 `pjv_write_bytes(ctx, ref, source, value)` 按值传入 `pjv_bytes`，批量写入用 `pjv_value_bytes(value)` 构造条目。实际字节可用 `0xNN` 初始化，例如 `const uint8_t data[] = {0x00, 0xff};`，再用 `pjv_bytes value = { .data = data, .length = sizeof(data) };`。这是两个原始字节，不是字符串 `"0x00ff"`。
 
 加载快照时，参数声明或保存的值涉及字节类型，就会按该键的参数声明校验类型和长度（若该键存在于参数表）。校验失败时，`pjv_open` 返回 `PJV_FORMAT_ERROR`，不改写快照。
 
@@ -94,7 +94,7 @@ PJV_SCHEMA(
 
 检测到变化后，应用可继续使用已保存的默认值，也可按自己的策略调用 `pjv_sync_defaults`，同步该文件的 `default_id` 和整层默认值。库不要求先调用检测接口，也不会因为检测到变化而自动同步。
 
-UUID 在检测时计算，不需要构建脚本，不写入快照，也不作为接口结果返回。检测成功时，标准输出中的 `saved_uuid` 来自已保存的快照，`firmware_uuid` 来自当前固件；没有快照时不打印。UUID 不包含 `default_id`、显式值或门槛，也不用于安全校验；UUID 相同时仍以实际默认值比较为准。数值 UUID 需要二进制浮点；不支持时返回 `PJV_FORMAT_ERROR`。使用该接口的嵌入式应用应按需要重定向运行库的 `stdout`。
+UUID 在检测时内部计算，不写入快照；库只返回是否变化，日志由应用负责。UUID 不包含 `default_id`、显式值或门槛，也不用于安全校验；UUID 相同时仍以实际默认值比较为准。数值 UUID 需要二进制浮点；不支持时返回 `PJV_FORMAT_ERROR`。
 
 ### 同步与其他维护操作
 
@@ -109,8 +109,17 @@ UUID 在检测时计算，不需要构建脚本，不写入快照，也不作为
 
 ## 多线程与借用数据生命周期
 
-- 同一 `ctx` 不支持并发调用，包括并发读取。库不为句柄加锁；多线程共享同一 `ctx` 时，由应用用同一把外部互斥锁包住读取、写入、维护和关闭。关闭前须确保其他线程不再使用该句柄；回调不得重入同一 `ctx`。
-- `pjv_get_string`、`pjv_get_bytes` 和 `pjv_get` 返回的字符串或字节数据是借用值，有效期至所属文件下一次成功变更或句柄关闭。共享句柄时须在同一把锁内读取和使用数据；若要解锁后使用或交给其他线程，请先在锁内把数据复制到应用自有内存。只保存指针不会延长有效期。
+`PJV_ENABLE_LOCKING` 只控制内部是否调用互斥回调。两种模式都使用 `pjv_open`、`pjv_close` 和同一套读写、维护接口。
+
+- **`PJV_ENABLE_LOCKING=0`（默认）**：忽略 `pjv_config.mutex`，不执行任何互斥回调。多线程共享同一实例时，应用须自行串行化所有调用，包括读取；使用借用数据时也要持续保护它。
+- **`PJV_ENABLE_LOCKING=1`**：在打开前初始化应用自己的互斥锁，在 `pjv_config.mutex` 中提供 `user`、`lock` 和 `unlock`。两个回调均为空时，该实例不加锁；只提供其中一个，`pjv_open` 返回 `PJV_INVALID_ARGUMENT`。`lock` 必须阻塞到拿到锁，两个回调都必须成功，并提供线程间内存同步。
+
+Windows 和 POSIX 的接入示例见 [`examples/demo.c`](examples/demo.c)，构建命令见[快速开始](README.md#快速开始)。RTOS 应用可接入自己的互斥锁；设备库不依赖平台线程库。
+
+- **锁的范围**：一次操作只持锁一次，覆盖鉴权、存储和成功后的状态更新。先读再写是两次独立调用，不是原子操作。不要在调用前预先持有配置中的互斥锁；回调不能重入同一实例，也不能等待其他线程调用该实例。跨多个实例共享的后端资源需要后端自行同步。
+- **类型化读取**：`pjv_get_string` 和 `pjv_get_bytes` 始终复制到调用方提供的缓冲区；配置内部锁时在锁内完成。容量和返回大小均以字节计，字符串包含末尾 NUL。容量不足时返回 `PJV_BUFFER_TOO_SMALL`，报告所需大小且不修改缓冲区；其他错误既不修改大小也不修改缓冲区。可传 `NULL, 0` 探测容量，下一次读取时值可能已变。
+- **通用读取**：`pjv_get` 返回的字符串或字节指针在所属文件下一次成功变更或句柄关闭时失效。内部锁在返回前已释放；共享句柄优先使用类型化读取，除非应用能保证整个借用期间没有相应文件的变更或关闭。
+- **关闭**：成功打开后才能向其他线程发布句柄。关闭时先阻止新调用，并等待所有调用（包括正在等锁的线程）退出，再调用 `pjv_close`。关闭返回后才能销毁锁；不能再使用已释放的句柄。配置和回调上下文须保持有效直到关闭返回。
 
 ## 写入与鉴权
 
@@ -121,7 +130,7 @@ UUID 在检测时计算，不需要构建脚本，不写入快照，也不作为
 
 ## 存储回调与提交
 
-应用通过 [`pjv_storage`](include/pjv.h) 传入回调，库不直接访问文件系统。存储始终使用 `.path`，而不是逻辑名 `.name`。长度统一按字节计。
+应用通过 [`pjv_storage`](src/pjv.h) 传入回调，库不直接访问文件系统。存储始终使用 `.path`，而不是逻辑名 `.name`。长度统一按字节计。
 
 | 回调 | 接入契约 |
 | --- | --- |
@@ -146,8 +155,9 @@ UUID 在检测时计算，不需要构建脚本，不写入快照，也不作为
 | `PJV_FORMAT_ERROR` | 快照损坏、格式或版本不受支持、保存的整数或固定长度字节字段不合规，或数据超出目标编码范围。该状态不定位具体损坏位置。 |
 | `PJV_STORAGE_ERROR` | 存储后端报告读写失败。 |
 | `PJV_NO_MEMORY` | 分配失败；不能据此推断快照损坏。 |
+| `PJV_BUFFER_TOO_SMALL` | 复制读取的缓冲区过小；长度输出给出所需容量，缓冲区不变。 |
 
-参数读取失败不修改值输出。校验、编码或保存失败不会提交新状态。打开失败的句柄输出规则见[读取与维护](#读取与维护)。
+除 `PJV_BUFFER_TOO_SMALL` 会报告所需容量外，读取失败不修改输出。校验、编码或保存失败不会提交新状态。打开失败的句柄输出规则见[读取与维护](#读取与维护)。
 
 ## 快照与边界
 
@@ -161,7 +171,7 @@ BIN 采用小端格式，校验版本、CRC32 和内部记录边界；CRC32 用�
 
 ### 设备端内存接口
 
-1. 按[编译期配置](README.md#编译期配置)将 `PJV_HOST_CONVERTER` 设为 `1` 并重新构建。链接 `pjv::pjv` 的 CMake 应用会继承 `src/convert/` 头文件搜索路径；手动构建见[移植说明](README.md#不使用-cmake-的移植)。
+1. 按[编译期配置](README.md#编译期配置)将 `PJV_HOST_CONVERTER` 设为 `1` 并重新构建。链接 `pjv::pjv` 的 CMake 应用会继承 `src/convert/` 头文件搜索路径；手动构建见[移植说明](README.md#目录与移植)。
 2. 包含 [`pjv_snapshot_convert.h`](src/convert/pjv_snapshot_convert.h)，调用 `pjv_snapshot_convert(source, target, input, input_size, &output, &output_size)`。源格式和目标格式分别用 `PJV_SNAPSHOT_JSON` 或 `PJV_SNAPSHOT_BIN` 指定；输入是一份完整快照的内存缓冲区。
 3. 成功后用 `pjv_snapshot_convert_free(output)` 释放结果，不要直接调用 `free()`。失败时，`output` 和 `output_size` 保持不变。
 

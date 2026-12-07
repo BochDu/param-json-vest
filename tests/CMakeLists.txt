@@ -53,7 +53,17 @@ pjv_add_test(parson_port tools "${CMAKE_COMMAND}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_parson_port.cmake"
 )
 
-# Optional integration tests
+# Integration tests
+add_executable(pjv_sync_tests integration/test_sync.c)
+target_link_libraries(pjv_sync_tests PRIVATE pjv::pjv)
+pjv_add_test(sync integration pjv_sync_tests)
+if(pjv_test_native_locking)
+    target_sources(pjv_sync_tests PRIVATE integration/pjv_sync_native_event.c)
+    target_compile_definitions(pjv_sync_tests PRIVATE PJV_TEST_SYNC_NATIVE=1)
+    target_link_libraries(pjv_sync_tests PRIVATE pjv_sync_native)
+    pjv_add_test(sync_native integration pjv_sync_tests --native)
+endif()
+
 if(TARGET pjv_posix_storage)
     add_executable(pjv_posix_storage_tests integration/test_posix_storage.c)
     target_link_libraries(pjv_posix_storage_tests PRIVATE pjv_posix_storage)

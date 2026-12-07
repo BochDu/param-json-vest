@@ -29,7 +29,6 @@ typedef struct {
 
 /* Memory helpers. */
 void *pjv_alloc_array(size_t count, size_t width);
-char *pjv_copy_string(const char *s);
 char *pjv_copy_string_n(const char *s, size_t length);
 
 void pjv_sort(void *base, size_t count, size_t width, int (*compare)(const void *, const void *));
@@ -91,6 +90,7 @@ pjv_status pjv_table_stage_revert(const pjv_table *old, pjv_revert_mode mode,
 pjv_status pjv_state_prepare(pjv_file_state *file, const pjv_file_config *cfg);
 void pjv_state_release(pjv_file_state *file);
 void pjv_state_clear_disk_defaults(pjv_file_state *file);
+
 #define PJV_UUID_SIZE 37 /* 36 characters plus the terminating NUL. */
 pjv_status pjv_state_defaults_uuid(const pjv_file_state *file, bool saved, char out[PJV_UUID_SIZE]);
 static inline const pjv_param *pjv_state_param_at(const pjv_file_state *file, size_t i)

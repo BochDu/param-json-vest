@@ -67,11 +67,6 @@ char *pjv_copy_string_n(const char *s, size_t length)
     return copy;
 }
 
-char *pjv_copy_string(const char *s)
-{
-    return pjv_copy_string_n(s, strlen(s));
-}
-
 /* Keys and values */
 
 bool pjv_utf8_valid_n(const char *text, size_t length)

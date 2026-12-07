@@ -22,7 +22,8 @@ typedef enum {
     PJV_VALIDATION_FAILED,
     PJV_FORMAT_ERROR,
     PJV_STORAGE_ERROR,
-    PJV_NO_MEMORY
+    PJV_NO_MEMORY,
+    PJV_BUFFER_TOO_SMALL  /* Copy did not fit. */
 } pjv_status;
 
 typedef enum {
@@ -120,6 +121,14 @@ typedef struct {
 typedef bool (*pjv_authorize)(void *user, const char *file, const char *source);
 
 typedef struct {
+    void *user;
+    /* Both callbacks must succeed and provide mutex memory ordering.
+       lock must block until the mutex is acquired. */
+    void (*lock)(void *user);
+    void (*unlock)(void *user);
+} pjv_lock;
+
+typedef struct {
     struct {
         const pjv_file_config *ptr;
         size_t count;
@@ -134,6 +143,9 @@ typedef struct {
         pjv_authorize cb;
         void *user_ctx;
     } auth;
+    /* Optional initialized exclusive mutex. With PJV_ENABLE_LOCKING=1,
+       provide both callbacks or neither. With 0, this field is ignored. */
+    pjv_lock mutex;
 } pjv_config;
 
 /* Loads BIN snapshots without writing them. A saved value violating an
@@ -143,10 +155,14 @@ typedef struct {
    For each snapshot a handle may modify, the application must ensure that
    handle is the only writer from open through close, including through path
    aliases or external writers. The library does not reload before saving.
-   Concurrent calls on the same handle are not supported, even for reads. The
-   library does not lock the handle. When sharing it across threads, use the same
-   caller-owned mutex for all calls, including pjv_close, and ensure no thread
-   uses it after close. Callbacks must not re-enter the same handle. */
+   With PJV_ENABLE_LOCKING=1 and configured mutex callbacks, the library
+   serializes operations on the handle, including authorization and storage.
+   Otherwise the caller must serialize all calls on a shared handle.
+   Publish the handle only after open succeeds. Before close, stop new calls
+   and wait for all in-flight calls (including mutex waiters) to return. The
+   configuration and mutex must remain valid until close returns. Do not use
+   a handle after close. Do not pre-acquire the configured mutex before
+   calling the library. Callbacks must not re-enter the same handle. */
 pjv_status pjv_open(const pjv_config *config, pjv **out);
 void pjv_close(pjv *ctx);
 
@@ -158,17 +174,24 @@ void pjv_close(pjv *ctx);
    snapshot or a successful pjv_sync_defaults selects the compiled defaults.
    A known key with neither an explicit nor a current default value returns
    PJV_NO_VALUE. Typed reads return PJV_VALIDATION_FAILED if the effective
-   value has a different type. On failure, out is unchanged.
-   String and byte data are borrowed until the next successful mutation of
-   that file or close. For a shared handle, keep the mutex held while using
-   the data. Copy it before unlocking if needed later or by another thread. */
+   value has a different type. On failure, out is unchanged. */
 pjv_status pjv_get_bool(const pjv *ctx, pjv_ref ref, bool *out);
 pjv_status pjv_get_number(const pjv *ctx, pjv_ref ref, double *out);
-pjv_status pjv_get_string(const pjv *ctx, pjv_ref ref, const char **out);
-pjv_status pjv_get_bytes(const pjv *ctx, pjv_ref ref, pjv_bytes *out);
+
 /* Use for dynamic reads; inspect out->type before accessing its payload.
-   PJV_STRING and PJV_BYTES results have the same borrowing rules. */
+   String and byte data are borrowed until the next successful mutation of
+   that file or close. The internal mutex is released before return. Use typed
+   reads for shared handles unless external coordination excludes mutation and
+   close throughout use of the borrowed data. */
 pjv_status pjv_get(const pjv *ctx, pjv_ref ref, pjv_value *out);
+
+/* Copy to caller-owned memory while the configured mutex is held, if enabled.
+   On PJV_OK, *size is the number of bytes copied (including the string NUL).
+   On PJV_BUFFER_TOO_SMALL, set *size to the required capacity and leave buffer
+   unchanged. Other errors leave both unchanged. A NULL buffer with zero
+   capacity probes the current size; a concurrent write can change it. */
+pjv_status pjv_get_string(const pjv *ctx, pjv_ref ref, char *buffer, size_t capacity, size_t *size);
+pjv_status pjv_get_bytes(const pjv *ctx, pjv_ref ref, uint8_t *buffer, size_t capacity, size_t *size);
 
 /* Write one explicit value. Single writes follow the same validation,
    authorization and persistence rules as a batch of one. */
@@ -204,7 +227,6 @@ pjv_status pjv_write_batch(pjv *ctx, const char *source, const pjv_entry *entrie
 /* Compare only the saved and configured default_id strings. */
 pjv_status pjv_default_id_changed(const pjv *ctx, const char *file, bool *changed);
 /* Compare default value contents, ignoring default_id, overrides and thresholds.
-   On success, print both UUIDs and the change result to stdout.
    Numeric UUIDs require binary floating point; otherwise returns PJV_FORMAT_ERROR. */
 pjv_status pjv_default_uuid_changed(const pjv *ctx, const char *file, bool *changed);
 

@@ -160,8 +160,10 @@ static const size_t saved_snapshot_size = sizeof(saved_snapshot);
 
 static void check_route(const pjv *ctx, const char *expected)
 {
-    const char *result;
-    CHECK(pjv_get_string(ctx, (pjv_ref){ settings, route }, &result) == PJV_OK && !strcmp(result, expected));
+    char result[32];
+    size_t size;
+    EXPECT(pjv_get_string(ctx, (pjv_ref){ settings, route }, result, sizeof(result), &size), PJV_OK);
+    CHECK(size == strlen(expected) + 1 && !strcmp(result, expected));
 }
 
 static pjv *open_with_allocation_failures(const pjv_config *config, const ram_store *store)
@@ -200,8 +202,9 @@ static size_t write_with_failures(pjv *ctx, ram_file *db, pjv_status (*write)(pj
     char before[sizeof(db->saved)];
     memcpy(before, db->saved, size);
     const pjv_ref ref = { settings, watched };
-    const char *borrowed;
-    CHECK(pjv_get_string(ctx, ref, &borrowed) == PJV_OK && !strcmp(borrowed, expected));
+    pjv_value borrowed;
+    EXPECT(pjv_get(ctx, ref, &borrowed), PJV_OK);
+    CHECK(borrowed.type == PJV_STRING && !strcmp(borrowed.as.string, expected));
 
     const size_t start = allocation_attempts;
     db->fail_write = true;
@@ -210,10 +213,12 @@ static size_t write_with_failures(pjv *ctx, ram_file *db, pjv_status (*write)(pj
     const size_t attempts = allocation_attempts - start;
 
     for (size_t budget = 0; ; ++budget) {
-        const char *current;
+        pjv_value current;
         CHECK(db->writes == writes + 1 && live_allocations == allocations);
         check_ram_snapshot(db, before, size);
-        CHECK(pjv_get_string(ctx, ref, &current) == PJV_OK && current == borrowed && !strcmp(current, expected));
+        EXPECT(pjv_get(ctx, ref, &current), PJV_OK);
+        CHECK(current.type == PJV_STRING && current.as.string == borrowed.as.string &&
+              !strcmp(current.as.string, expected));
         if (budget == attempts) {
             break;
         }
@@ -323,8 +328,9 @@ static void test_ram_storage(void)
 
     const pjv_key previous = { "app", "previous" };
     write_with_failures(ctx, &db, sync_defaults, previous, "old/default");
-    const char *value;
-    CHECK(pjv_get_string(ctx, (pjv_ref){ settings, previous }, &value) == PJV_NOT_FOUND);
+    size_t size = 99;
+    EXPECT(pjv_get_string(ctx, (pjv_ref){ settings, previous }, NULL, 0, &size), PJV_NOT_FOUND);
+    CHECK(size == 99);
     check_route(ctx, "new/value");
     write_with_failures(ctx, &db, revert_route, route, "new/value");
     check_route(ctx, "compiled");
@@ -432,10 +438,11 @@ static void test_partial_open_cleanup(void)
     set_ram_snapshot(&db[1], saved_snapshot, saved_snapshot_size);
     ctx = open_with_allocation_failures(&config, &store);
     check_route(ctx, "old/value");
-    const char *value;
-    EXPECT(pjv_get_string(ctx, (pjv_ref){ second_path, route }, &value), PJV_OK);
-    CHECK(!strcmp(value, "old/value"));
+    char value[sizeof("old/value")];
+    size_t size;
+    EXPECT(pjv_get_string(ctx, (pjv_ref){ second_path, route }, value, sizeof(value), &size), PJV_OK);
     pjv_close(ctx);
+    CHECK(size == sizeof(value) && !strcmp(value, "old/value"));
     CHECK(!live_allocations && !db[0].writes && !db[1].writes);
     check_ram_snapshot(&db[0], saved_snapshot, saved_snapshot_size);
     check_ram_snapshot(&db[1], saved_snapshot, saved_snapshot_size);

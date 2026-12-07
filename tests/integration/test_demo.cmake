@@ -1,125 +1,13 @@
 cmake_minimum_required(VERSION 3.16)
 
-string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef suffix)
-set(run_dir "${CMAKE_CURRENT_BINARY_DIR}/demo-test-${suffix}")
-file(MAKE_DIRECTORY "${run_dir}")
-
-function(run_demo output)
-    execute_process(
-        COMMAND ${PJV_COMMAND} . ${ARGN}
-        WORKING_DIRECTORY "${run_dir}"
-        RESULT_VARIABLE result
-        OUTPUT_VARIABLE stdout
-        ERROR_VARIABLE stderr
-    )
-    if(NOT "${result}" STREQUAL "0")
-        message(FATAL_ERROR "pjv_demo ${ARGN} failed in ${run_dir}: ${result}\n${stdout}${stderr}")
-    endif()
-    set(${output} "${stdout}" PARENT_SCOPE)
-endfunction()
-
-function(expect_line output line)
-    string(FIND "\n${output}" "\n${line}\n" index)
-    if(index EQUAL -1)
-        message(FATAL_ERROR "Expected '${line}' in output from ${run_dir}:\n${output}")
-    endif()
-endfunction()
-
-function(expect_commits output)
-    string(REGEX MATCHALL "\\[store\\] committed [^\n]+" log "${output}")
-    list(TRANSFORM log REPLACE "^\\[store\\] committed \\./" "")
-    if(NOT "${log}" STREQUAL "${ARGN}")
-        message(FATAL_ERROR "Expected commits '${ARGN}', got '${log}' in ${run_dir}:\n${output}")
-    endif()
-endfunction()
-
-function(expect_rejected_boot path invalid)
-    file(WRITE "${path}" "${invalid}")
-    file(SHA256 "${path}" expected_hash)
-    execute_process(COMMAND ${PJV_COMMAND} . boot WORKING_DIRECTORY "${run_dir}"
-        RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-    if(NOT "${result}" MATCHES "^[1-9][0-9]*$")
-        message(FATAL_ERROR "Expected boot to reject ${path}: ${result}\n${stdout}${stderr}")
-    endif()
-    expect_line("${stderr}" "[boot] Could not load snapshots")
-    expect_commits("${stdout}")
-    file(SHA256 "${path}" actual_hash)
-    if(NOT "${expected_hash}" STREQUAL "${actual_hash}")
-        message(FATAL_ERROR "Rejected snapshot ${path} was modified")
-    endif()
-endfunction()
-
-execute_process(COMMAND ${PJV_COMMAND} . unknown WORKING_DIRECTORY "${run_dir}"
-    RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-file(GLOB snapshots "${run_dir}/*")
-if(NOT "${result}" MATCHES "^[1-9][0-9]*$" OR NOT stderr MATCHES "^Usage:" OR snapshots)
-    message(FATAL_ERROR "Expected an unknown command to fail without creating snapshots: ${result}\n${stdout}${stderr}")
+execute_process(
+    COMMAND ${PJV_COMMAND}
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE stdout
+    ERROR_VARIABLE stderr
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+if(NOT "${result}" STREQUAL "0" OR NOT stdout STREQUAL "profile = normal")
+    message(FATAL_ERROR "Unexpected pjv_demo result (${result}):\n${stdout}\n${stderr}")
 endif()
-
-run_demo(output boot)
-expect_commits("${output}" machine.bin user.bin display.bin factory.bin private.bin)
-if(output MATCHES "saved_uuid=")
-    message(FATAL_ERROR "No saved UUID should be printed before snapshots exist:\n${output}")
-endif()
-file(GLOB snapshots RELATIVE "${run_dir}" "${run_dir}/*")
-if(NOT "${snapshots}" STREQUAL "display.bin;factory.bin;machine.bin;private.bin;user.bin")
-    message(FATAL_ERROR "Unexpected snapshots in ${run_dir}: ${snapshots}")
-endif()
-
-run_demo(output boot)
-expect_commits("${output}")
-if(NOT output MATCHES "machine defaults: saved_uuid=([0-9a-f-]+), firmware_uuid=([0-9a-f-]+), changed=no"
-   OR NOT CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_2)
-    message(FATAL_ERROR "Expected matching UUIDs when defaults are unchanged:\n${output}")
-endif()
-
-file(REMOVE "${run_dir}/private.bin")
-run_demo(output boot)
-expect_commits("${output}" private.bin)
-
-run_demo(output run)
-expect_commits("${output}" machine.bin user.bin display.bin display.bin)
-string(REPEAT "00" 14 profile_padding)
-string(REPEAT "00" 43 correction_padding)
-expect_line("${output}" "[run] machine/client/connect_timeout_ms before: 3000")
-expect_line("${output}" "[run] machine/client/connect_timeout_ms after: 1500")
-expect_line("${output}" "[run] user/startup/profile before: standard")
-expect_line("${output}" "[run] user/startup/profile after: shift-a")
-expect_line("${output}" "[run] display/display/brightness after: 8")
-expect_line("${output}" "[run] display/display/dark_mode after: true")
-expect_line("${output}" "[run] display/panel/id before: 8 bytes: 0x0011002233445566")
-expect_line("${output}" "[run] display/panel/id short write: 7 bytes rejected (expected 8)")
-expect_line("${output}" "[run] display/panel/id after: 8 bytes: 0x00a100b2c3d4e5f6")
-expect_line("${output}" "[run] display/panel/profile_id after: 16 bytes: 0x01${profile_padding}ff")
-expect_line("${output}" "[run] display/panel/correction_table after: 45 bytes: 0x12${correction_padding}ee")
-expect_line("${output}" "[access] factory_line -> factory: denied")
-expect_line("${output}" "[access] service -> private: denied")
-
-run_demo(output)
-expect_commits("${output}")
-expect_line("${output}" "[run] machine/client/connect_timeout_ms before: 1500")
-expect_line("${output}" "[run] user/startup/profile before: shift-a")
-expect_line("${output}" "[run] display/display/dark_mode before: true")
-expect_line("${output}" "[run] display/panel/id before: 8 bytes: 0x00a100b2c3d4e5f6")
-expect_line("${output}" "[run] display/panel/profile_id before: 16 bytes: 0x01${profile_padding}ff")
-expect_line("${output}" "[run] display/panel/correction_table before: 45 bytes: 0x12${correction_padding}ee")
-
-set(machine "${run_dir}/machine.bin")
-configure_file("${machine}" "${machine}.original" COPYONLY)
-expect_rejected_boot("${machine}" "not-a-snapshot")
-file(RENAME "${machine}.original" "${machine}")
-
-run_demo(output factory)
-expect_commits("${output}" factory.bin)
-expect_line("${output}" "[access] factory_line -> factory: allowed")
-expect_line("${output}" "[access] service -> private: denied")
-run_demo(output private)
-expect_commits("${output}" private.bin)
-expect_line("${output}" "[access] factory_line -> factory: denied")
-expect_line("${output}" "[access] service -> private: allowed")
-run_demo(output boot)
-expect_commits("${output}")
-
-expect_rejected_boot("${run_dir}/private.bin" "bad-snapshot-bytes")
-
-file(REMOVE_RECURSE "${run_dir}")
+message(STATUS "${stdout}")

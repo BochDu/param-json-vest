@@ -41,32 +41,30 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| [`include/`](include/) | [`pjv.h`](include/pjv.h) 是参数与存储接口；[`pjv_config.h`](include/pjv_config.h) 定义构建配置；[`pjv_schema.h`](include/pjv_schema.h) 提供参数表宏 |
-| [`src/pjv.c`](src/pjv.c)、[`src/pjv_state.c`](src/pjv_state.c)、[`src/pjv_store.c`](src/pjv_store.c) | 请求校验与鉴权、参数状态及默认值层、快照加载与提交 |
-| [`src/pjv_codec.c`](src/pjv_codec.c) | 设备库的 BIN 编解码 |
+| [`src/`](src/) | 参数核心、可选互斥回调、状态、存储、BIN 编解码及共享头文件 |
 | [`src/convert/`](src/convert/) | 可选的双向内存转换：[公开头](src/convert/pjv_snapshot_convert.h)、转换实现和私有 JSON 编解码 |
 | [`tools/pjv_convert.c`](tools/pjv_convert.c) | 主机快照转换命令行和文件读写 |
-| [`examples/`](examples/) | POSIX 接入示例 |
+| [`examples/`](examples/) | 接入示例、[`examples/storage/`](examples/storage/) 的 POSIX 存储、[`examples/sync/`](examples/sync/) 的 Windows / POSIX 锁适配 |
 | [`tests/`](tests/)、[`third_party/`](third_party/) | 回归测试、性能基准与随附的 Parson |
 
 参数类型、默认值、回调和错误处理见 [`USAGE.md`](USAGE.md)，项目目标与设计边界见 [`PROJECT_SCOPE.md`](PROJECT_SCOPE.md)。
 
 ## 快速开始
 
-构建设备库和示例需要 CMake 3.16+ 和 C11 编译器。以下 POSIX 示例在 Linux / WSL 的项目根目录运行：
+构建设备库和示例需要 CMake 3.16+ 和 C11 编译器。[`examples/demo.c`](examples/demo.c) 通过 `pjv_open` 打开实例并读取默认值，不访问磁盘。下面的命令在 Windows 或 POSIX 启用示例的原生互斥锁；改成 `-DPJV_ENABLE_LOCKING=OFF` 后，同一个示例无需互斥锁即可运行。
 
 ```sh
-cmake -S . -B build -DPJV_BUILD_EXAMPLE=ON -DPJV_BUILD_TESTS=ON
-cmake --build build
-mkdir -p build/device-run
-./build/pjv_demo build/device-run boot
-./build/pjv_demo build/device-run run
-(cd build && ctest --output-on-failure)
+cmake -S . -B build-example -DPJV_BUILD_EXAMPLE=ON -DPJV_BUILD_TESTS=ON -DPJV_ENABLE_LOCKING=ON
+cmake --build build-example --config Release --target pjv_demo
+cmake -E chdir build-example ctest -C Release -R "^pjv[.]demo$" -V
 ```
 
-**Demo 的启动策略（不是库的默认行为）：** `boot` 按文件检查快照。没有快照就创建；已有快照时打印快照与固件默认值的内容 UUID。`default_id` 或默认值内容不一致时同步该文件，两者均一致时不写盘。
+预期输出 `profile = normal`。在 Windows 或 POSIX 本机构建中，开启 `PJV_BUILD_TESTS` 和 `PJV_ENABLE_LOCKING` 会注册独立的原生并发用例 `pjv.sync_native`，无需启用示例。单独验证并发：
 
-`run`、`factory` 和 `private` 都会先执行上述启动检查，再分别演示日常读写或受限文件的模拟会话鉴权。`run` 还会展示 [`display.def`](examples/params/display.def) 中的固定长度参数：单独读写 8 字节面板 ID、拒绝 7 字节写入，以及批量写入 16 字节配置 ID 和 45 字节校正表。字节值用 `0xNN` 初始化，通过 `pjv_bytes` 读写，输出显示长度和带 `0x` 前缀的十六进制内容。非 POSIX 环境请保持 `PJV_BUILD_EXAMPLE=OFF`。
+```sh
+cmake --build build-example --config Release --target pjv_sync_tests
+cmake -E chdir build-example ctest -C Release -R "^pjv[.]sync_native$" --output-on-failure
+```
 
 ## 接入
 
@@ -77,20 +75,23 @@ add_subdirectory(vendor/param-json-vest)
 target_link_libraries(my_app PRIVATE pjv::pjv)
 ```
 
-应用包含 [`pjv.h`](include/pjv.h) 即可使用 API；如需手写参数表的辅助宏或 `.def` 清单，再使用 [`pjv_schema.h`](include/pjv_schema.h)。接入步骤：
+应用包含 [`pjv.h`](src/pjv.h) 即可使用 API；如需手写参数表的辅助宏或 `.def` 清单，再使用 [`pjv_schema.h`](src/pjv_schema.h)。接入步骤：
 
 1. 配置参数表、[存储回调](USAGE.md#存储回调与提交)和写入来源；受限文件还需提供鉴权回调才能显式写入。
 2. 调用 `pjv_open` 加载快照。应用可用 `pjv_default_id_changed` 和 `pjv_default_uuid_changed` 分别检查手写标签和实际默认值；需要使用固件内置默认值时，调用 `pjv_sync_defaults`。快照缺失时可直接读取内置默认值。详见[读取与维护](USAGE.md#读取与维护)。
 3. 用 `pjv_ref` 指定文件、组和键来读写；用完调用 `pjv_close`。配置及其引用的数据须保持有效且不变，直到关闭句柄。
 
-同一底层快照只允许一个写入者；多个线程共享一个句柄时还需要外部锁。详见[存储回调与提交](USAGE.md#存储回调与提交)及[多线程与借用数据生命周期](USAGE.md#多线程与借用数据生命周期)。
+同一底层快照只允许一个写入者。多线程共享同一实例时，可启用 `PJV_ENABLE_LOCKING`，在 `pjv_config.mutex` 填入应用提供的互斥回调。开关两种模式均链接 `pjv::pjv`、使用同一套 API，设备库不链接平台线程库。详见[多线程与借用数据生命周期](USAGE.md#多线程与借用数据生命周期)及[存储回调与提交](USAGE.md#存储回调与提交)。
 
-### 不使用 CMake 的移植
+### 目录与移植
+
+每个模块的 `.c` 和 `.h` 放在同一目录。CMake 目标会传递相应的头文件搜索路径，应用仍按文件名包含头文件，例如 `#include "pjv.h"`。手动构建时按下表选择源文件：
 
 | 构建范围 | 源文件 | 头文件搜索路径 |
 | --- | --- | --- |
-| 设备库（默认） | `src/pjv.c`、`src/pjv_state.c`、`src/pjv_store.c`、`src/pjv_codec.c` | 应用和库都使用 `include/`；库额外使用 `src/` |
-| 设备库启用双向转换（在默认构建之上增加） | `src/convert/pjv_snapshot_convert.c`、`src/convert/pjv_codec_json.c`、`third_party/parson_pjv/pjv_parson.c` | 调用转换接口的应用额外使用 `src/convert/`；库额外使用 `third_party/parson_pjv/` |
+| 设备库（互斥开启或关闭） | `src/pjv.c`、`src/pjv_state.c`、`src/pjv_store.c`、`src/pjv_codec.c` | `src/` |
+| Windows / POSIX 示例的互斥适配 | `examples/sync/pjv_sync_native.c` | 再加 `examples/sync/`；POSIX 还需链接平台线程库 |
+| 设备库启用双向转换（在默认构建之上增加） | `src/convert/pjv_snapshot_convert.c`、`src/convert/pjv_codec_json.c`、`third_party/parson_pjv/pjv_parson.c` | 再加 `src/convert/`；库编译还需 `third_party/parson_pjv/` |
 
 应用提供存储回调，编译器使用 C11；平台需要时链接数学库，并按工具链启用代码尺寸优化和未引用段裁剪。
 
@@ -107,13 +108,15 @@ if (status == PJV_OK && timeout_ms > 1500) {
 }
 ```
 
-也可直接构造 `pjv_ref`，文件填配置的 `.name`，未设置时填 `.path`。类型在运行时确定时，用 `pjv_get` / `pjv_write`；同文件的多个值用 `pjv_write_batch` 原子提交，参见 [`demo.c`](examples/demo.c)。读取规则、状态码和写入鉴权见 [`USAGE.md`](USAGE.md)。
+也可直接构造 `pjv_ref`，文件填配置的 `.name`，未设置时填 `.path`。类型在运行时确定时，用 `pjv_get` / `pjv_write`；同文件的多个值用 `pjv_write_batch` 原子提交。读取规则、状态码和写入鉴权见 [`USAGE.md`](USAGE.md)。
 
 ### 编译期配置
 
-设备快照固定使用 BIN。[`include/pjv_config.h`](include/pjv_config.h) 中的 `PJV_SNAPSHOT_EXTENSION` 固定为 `"bin"`，供应用拼接路径。设备库须满足 [BIN 的平台要求](USAGE.md#快照与边界)。
+设备快照固定使用 BIN。[`src/pjv_config.h`](src/pjv_config.h) 中的 `PJV_SNAPSHOT_EXTENSION` 固定为 `"bin"`，供应用拼接路径。设备库须满足 [BIN 的平台要求](USAGE.md#快照与边界)。
 
-设备默认不编入 JSON 转换或 Parson。如需双向内存转换，把 `include/pjv_config.h` 中的 `PJV_HOST_CONVERTER` 设为 `1`，或通过工具链的全局 C 编译选项传入 `-DPJV_HOST_CONVERTER=1`。库和应用须使用相同配置，不要只给单个目标或单个构建类型定义该宏。此开关不改变设备存储格式，也不控制主机工具。接口位置和用法见[设备端内存接口](USAGE.md#设备端内存接口)。
+设备默认不编入 JSON 转换或 Parson。如需双向内存转换，把 `src/pjv_config.h` 中的 `PJV_HOST_CONVERTER` 设为 `1`，或通过工具链的全局 C 编译选项传入 `-DPJV_HOST_CONVERTER=1`。库和应用须使用相同配置，不要只给单个目标或单个构建类型定义该宏。此开关不改变设备存储格式，也不控制主机工具。接口位置和用法见[设备端内存接口](USAGE.md#设备端内存接口)。
+
+`PJV_ENABLE_LOCKING` 默认是 `0`，不调用互斥回调。开启时任选一种方式：在 `src/pjv_config.h` 设为 `1`、使用全局 C 编译选项 `-DPJV_ENABLE_LOCKING=1`、设置同名 CMake 选项为 `ON`，或在父工程调用 `add_subdirectory()` 前使用 `add_compile_definitions(PJV_ENABLE_LOCKING=1)`。不要在不同目标或构建类型中混用开关值。开关不会改变 `pjv_config` 的布局或公开 API。
 
 设备库默认使用 `malloc()` / `free()`。如需板级分配器，在 `add_subdirectory()` 后为设备库目标单独指定头文件：
 
@@ -126,8 +129,9 @@ pjv_use_allocator(pjv "${CMAKE_CURRENT_SOURCE_DIR}/board/pjv_allocator.h")
 | CMake 选项 | 默认值 | 作用 |
 | --- | --- | --- |
 | `PJV_BUILD_TESTS` | 独立构建 `ON`，作为子项目 `OFF` | 构建并注册回归测试。作为子项目开启时，父工程还须在顶层调用 `enable_testing()` 或启用 `CTest`。 |
-| `PJV_BUILD_EXAMPLE` | `OFF` | 构建 POSIX 示例，仅用于 UNIX 环境。 |
+| `PJV_BUILD_EXAMPLE` | `OFF` | 构建 `pjv_demo`；启用互斥时使用 Windows / POSIX 原生锁适配。 |
 | `PJV_BUILD_BENCHMARKS` | `OFF` | 构建性能基准。 |
+| `PJV_ENABLE_LOCKING` | 空（从配置头、全局 C 编译选项或父工程目录级定义读取，默认 `0`） | `ON` 编入可选互斥回调调用，`OFF` 不编入；两者都链接 `pjv::pjv`。 |
 | `PJV_MATH_LIBRARY` | MSVC 为空，其他为 `m` | 指定数学库；由 C 运行库提供时可设为空。 |
 
 GNU/Clang 构建对设备库启用 `-Os` 和函数／数据分段；最终链接是否裁掉未引用的段由应用决定。量产参数表按 `(group, key)` 排序可避免分配索引；乱序时使用无递归、无额外堆分配的原地堆排序整理索引。恢复清单有序时单向扫描，不分配匹配缓冲；乱序时用每个已有覆盖项一位的临时位图标记命中的键。两种清单都接受重复键。
@@ -165,7 +169,7 @@ cmake --build build-check
 
 [`third_party/parson_pjv/pjv_parson_port.cmake`](third_party/parson_pjv/pjv_parson_port.cmake) 从固定版本的上游源码重新生成定制 Parson，`pjv.parson_port` 测试验证生成结果与仓库中的副本一致。正常构建直接使用该副本，不运行维护脚本。
 
-当前按源码发布，通过 `add_subdirectory` 接入，不提供 `find_package` 安装包。发布前从干净源码归档验证上述构建及下游链接；在 UNIX 环境另开启 `PJV_BUILD_EXAMPLE` 验证示例和 POSIX 存储，可开启 `PJV_BUILD_BENCHMARKS` 运行基准冒烟测试。归档保留示例、测试、工具及下方两份许可证，不包含构建产物。
+当前按源码发布，通过 `add_subdirectory` 接入，不提供 `find_package` 安装包。发布前从干净源码归档验证上述构建及下游链接；在 Windows 或 POSIX 环境开启 `PJV_BUILD_EXAMPLE` 验证带锁示例。POSIX 存储随 UNIX 测试构建验证，可开启 `PJV_BUILD_BENCHMARKS` 运行基准冒烟测试。归档保留示例、测试、工具及下方两份许可证，不包含构建产物。
 
 ## 许可证
 

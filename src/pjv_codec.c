@@ -213,6 +213,13 @@ static bool bin_default_equal(const pjv_value *saved, size_t size, const pjv_val
     return pjv_value_equal(saved, builtin);
 }
 
+static inline bool pjv_saved_value_matches(const pjv_param *param, const pjv_value *value)
+{
+    return !param ||
+           (!param->integer_only && param->type != PJV_BYTES && value->type != PJV_BYTES) ||
+           pjv_param_value_matches(param, value);
+}
+
 static pjv_status bin_decode_rows(pjv_file_state *file, bin_reader *reader,
                                   uint16_t group_count, load_counts *counts)
 {
@@ -284,6 +291,15 @@ static pjv_status bin_decode_rows(pjv_file_state *file, bin_reader *reader,
         }
     }
     return PJV_OK;
+}
+
+static inline size_t builtin_default_count(const pjv_file_state *file)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < file->config->param_count; ++i) {
+        count += pjv_state_param_at(file, i)->default_value.type != PJV_NONE;
+    }
+    return count;
 }
 
 pjv_status pjv_binary_decode(pjv_file_state *file, const char *data, size_t size)

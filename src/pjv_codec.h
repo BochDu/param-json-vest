@@ -5,27 +5,11 @@
 
 enum { PJV_FORMAT_V1 = 1 };
 
-static inline bool pjv_saved_value_matches(const pjv_param *param, const pjv_value *value)
-{
-    return !param ||
-           (!param->integer_only && param->type != PJV_BYTES && value->type != PJV_BYTES) ||
-           pjv_param_value_matches(param, value);
-}
-
 typedef struct {
     size_t defaults;
     size_t overrides;
     bool defaults_match;
 } load_counts;
-
-static inline size_t builtin_default_count(const pjv_file_state *file)
-{
-    size_t count = 0;
-    for (size_t i = 0; i < file->config->param_count; ++i) {
-        count += pjv_state_param_at(file, i)->default_value.type != PJV_NONE;
-    }
-    return count;
-}
 
 /* Decode into empty tables. A NULL config preserves all saved layers without a schema.
    The caller owns the input and must release any partially decoded state on failure. */
