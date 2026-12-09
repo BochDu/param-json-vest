@@ -274,6 +274,37 @@ pjv_status pjv_get_number(const pjv* ctx, pjv_ref ref, double* out);
 pjv_status pjv_get(const pjv* ctx, pjv_ref ref, pjv_value* out);
 
 /**
+ * @brief Read only the current default, ignoring any explicit value.
+ * @param[in] ctx Open instance.
+ * @param[in] ref Parameter reference.
+ * @param[out] out Tagged result; unchanged on failure.
+ * @retval PJV_NO_VALUE A known key has no current default.
+ * @return Otherwise the status, default selection, and borrowed data rules match pjv_get().
+ */
+pjv_status pjv_get_default(const pjv* ctx, pjv_ref ref, pjv_value* out);
+
+/**
+ * @brief Read only the explicit value, without falling back to a default.
+ * @param[in] ctx Open instance.
+ * @param[in] ref Parameter reference.
+ * @param[out] out Tagged result; unchanged on failure.
+ * @retval PJV_NO_VALUE A known key has no explicit value, even if it has a write threshold.
+ * @return Other status and borrowed data rules match pjv_get().
+ */
+pjv_status pjv_get_explicit(const pjv* ctx, pjv_ref ref, pjv_value* out);
+
+/**
+ * @brief Read the current write threshold without authorizing a write.
+ * @param[in] ctx Open instance.
+ * @param[in] ref Parameter reference.
+ * @param[out] out Current threshold, or zero if none is recorded; unchanged on failure.
+ * @retval PJV_OK The key is known, regardless of whether it has a value.
+ * @retval PJV_NOT_FOUND Unknown file or key.
+ * @retval PJV_INVALID_ARGUMENT Invalid handle, reference, or output pointer.
+ */
+pjv_status pjv_get_write_threshold(const pjv* ctx, pjv_ref ref, uint32_t* out);
+
+/**
  * @brief Copy the effective string, including its terminating NUL.
  * @param[in] ctx Open instance.
  * @param[in] ref Parameter reference.

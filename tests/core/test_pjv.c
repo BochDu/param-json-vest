@@ -604,6 +604,22 @@ static void test_business_api(void) {
   EXPECT(pjv_get(ctx, (pjv_ref){settings, {"audio", ""}}, &value), PJV_INVALID_ARGUMENT);
   EXPECT(pjv_get(ctx, volume, NULL), PJV_INVALID_ARGUMENT);
   CHECK(value.type == PJV_NUMBER && value.as.number == -1);
+  uint32_t threshold = 99;
+  EXPECT(pjv_get_default(ctx, (pjv_ref){APP, VOLUME}, &value), PJV_NOT_FOUND);
+  EXPECT(pjv_get_default(ctx, unset, &value), PJV_NO_VALUE);
+  EXPECT(pjv_get_explicit(ctx, (pjv_ref){factory, VOLUME}, &value), PJV_NOT_FOUND);
+  EXPECT(pjv_get_explicit(ctx, volume, &value), PJV_NO_VALUE);
+  EXPECT(pjv_get_write_threshold(ctx, (pjv_ref){factory, VOLUME}, &threshold), PJV_NOT_FOUND);
+  EXPECT(pjv_get_write_threshold(ctx, (pjv_ref){settings, {"audio", ""}}, &threshold),
+         PJV_INVALID_ARGUMENT);
+  EXPECT(pjv_get_write_threshold(ctx, volume, NULL), PJV_INVALID_ARGUMENT);
+  CHECK(value.type == PJV_NUMBER && value.as.number == -1 && threshold == 99);
+  EXPECT(pjv_get_default(ctx, volume, &value), PJV_OK);
+  CHECK(value.type == PJV_NUMBER && value.as.number == 5);
+  EXPECT(pjv_get_write_threshold(ctx, unset, &threshold), PJV_OK);
+  CHECK(threshold == 0);
+  EXPECT(pjv_get_default(ctx, (pjv_ref){factory, SERIAL}, &value), PJV_OK);
+  CHECK(db.auth_calls == 0 && db.attempts[0] == 0 && db.attempts[1] == 0);
   number_is(ctx, settings, VOLUME, 5);
 
   bool flag = true;
@@ -926,11 +942,23 @@ static void test_snapshot_layers(void) {
   EXPECT(set_number(ctx, APP, a, "admin", 99), PJV_OK);
   pjv_close(ctx);
 
+  params[0].default_value.as.number = 10;
   params[1].default_value.as.number = 20;
   params[2].default_value.as.string = "new";
   file.param_count = COUNT(params);
   EXPECT(pjv_open_strict(&cfg, &ctx), PJV_OK);
   CHECK(ctx);
+  const pjv_ref a_ref = {APP, a}, added_ref = {APP, added};
+  pjv_value layer;
+  uint32_t threshold;
+  EXPECT(pjv_get_default(ctx, a_ref, &layer), PJV_OK);
+  CHECK(layer.type == PJV_NUMBER && layer.as.number == 1);
+  EXPECT(pjv_get_default(ctx, added_ref, &layer), PJV_NO_VALUE);
+  CHECK(layer.type == PJV_NUMBER && layer.as.number == 1);
+  EXPECT(pjv_get_explicit(ctx, a_ref, &layer), PJV_OK);
+  CHECK(layer.type == PJV_NUMBER && layer.as.number == 99);
+  EXPECT(pjv_get_write_threshold(ctx, a_ref, &threshold), PJV_OK);
+  CHECK(threshold == 9);
   number_is(ctx, APP, a, 99);
   number_is(ctx, APP, b, 2);
   string_is(ctx, APP, label, "");
@@ -942,6 +970,10 @@ static void test_snapshot_layers(void) {
   EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
   EXPECT(pjv_sync_defaults(ctx, APP), PJV_OK);
   CHECK(db.writes[0] == 2);
+  EXPECT(pjv_get_default(ctx, a_ref, &layer), PJV_OK);
+  CHECK(layer.type == PJV_NUMBER && layer.as.number == 10);
+  EXPECT(pjv_get_write_threshold(ctx, a_ref, &threshold), PJV_OK);
+  CHECK(threshold == 9);
   number_is(ctx, APP, a, 99);
   number_is(ctx, APP, b, 20);
   string_is(ctx, APP, label, "new");
@@ -958,7 +990,10 @@ static void test_snapshot_layers(void) {
   EXPECT(pjv_revert(ctx, APP, PJV_REVERT_ALL, NULL, 0), PJV_OK);
   pjv_close(ctx);
   ctx = open_config(&cfg);
-  number_is(ctx, APP, a, 1);
+  EXPECT(pjv_get_explicit(ctx, a_ref, &layer), PJV_NO_VALUE);
+  EXPECT(pjv_get_write_threshold(ctx, a_ref, &threshold), PJV_OK);
+  CHECK(threshold == 0);
+  number_is(ctx, APP, a, 10);
   number_is(ctx, APP, b, 20);
   string_is(ctx, APP, label, "new");
   pjv_close(ctx);
@@ -1107,6 +1142,14 @@ static void test_snapshot_unknown_threshold(void) {
 
   param.key = DIAL;
   ctx = open_config(&cfg);
+  const pjv_ref volume = {APP, VOLUME};
+  pjv_value layer = pjv_value_number(-1);
+  uint32_t threshold;
+  EXPECT(pjv_get_default(ctx, volume, &layer), PJV_NO_VALUE);
+  EXPECT(pjv_get_explicit(ctx, volume, &layer), PJV_NO_VALUE);
+  CHECK(layer.type == PJV_NUMBER && layer.as.number == -1);
+  EXPECT(pjv_get_write_threshold(ctx, volume, &threshold), PJV_OK);
+  CHECK(threshold == 5);
   pjv_close(ctx);
   EXPECT(pjv_open_strict(&cfg, &ctx), PJV_FORMAT_ERROR);
   CHECK(!ctx && !db.attempts[0]);

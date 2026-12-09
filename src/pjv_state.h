@@ -84,7 +84,7 @@ pjv_status pjv_table_stage(const pjv_table* old, const pjv_record* edits, size_t
 pjv_status pjv_table_stage_revert(const pjv_table* old, pjv_revert_mode mode, const pjv_key* keys,
                                   size_t count, pjv_table* next, bool* changed);
 
-/* Configuration index and effective values. */
+/* Configuration index and parameter state. */
 pjv_status pjv_state_prepare(pjv_file_state* file, const pjv_file_config* cfg);
 void pjv_state_release(pjv_file_state* file);
 void pjv_state_clear_disk_defaults(pjv_file_state* file);
@@ -98,5 +98,8 @@ static inline const pjv_param* pjv_state_param_at(const pjv_file_state* file, si
 const pjv_param* pjv_state_find_param(const pjv_file_state* file, pjv_key key);
 bool pjv_state_has_key(const pjv_file_state* file, pjv_key key);
 pjv_status pjv_state_get(const pjv_file_state* file, pjv_key key, pjv_value* out);
+pjv_status pjv_state_get_default(const pjv_file_state* file, pjv_key key, pjv_value* out);
+pjv_status pjv_state_get_explicit(const pjv_file_state* file, pjv_key key, pjv_value* out);
+pjv_status pjv_state_get_write_threshold(const pjv_file_state* file, pjv_key key, uint32_t* out);
 
 #endif

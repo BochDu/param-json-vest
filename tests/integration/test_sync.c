@@ -167,6 +167,15 @@ static void test_locking(void) {
   EXPECT(pjv_get(ctx, flag_ref, &value), PJV_OK);
   CHECK(value.type == PJV_BOOL && value.as.boolean);
   check_pairs(&mutex, 1);
+  EXPECT(pjv_get_default(ctx, flag_ref, &value), PJV_OK);
+  CHECK(value.type == PJV_BOOL && value.as.boolean);
+  check_pairs(&mutex, 1);
+  EXPECT(pjv_get_explicit(ctx, flag_ref, &value), PJV_NO_VALUE);
+  check_pairs(&mutex, 1);
+  uint32_t threshold = 99;
+  EXPECT(pjv_get_write_threshold(ctx, flag_ref, &threshold), PJV_OK);
+  CHECK(threshold == 0);
+  check_pairs(&mutex, 1);
 
   char text[24] = "untouched";
   uint8_t bytes[3] = {0};

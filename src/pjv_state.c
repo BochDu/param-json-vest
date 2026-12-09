@@ -684,29 +684,57 @@ pjv_status pjv_state_defaults_uuid(const pjv_file_state* file, bool saved,
   return PJV_OK;
 }
 
-bool pjv_state_has_key(const pjv_file_state* file, pjv_key key) {
-  return pjv_state_find_param(file, key) ||
-         (file->disk_defaults.count && pjv_table_find(&file->disk_defaults, key)) ||
-         (file->overrides.count && pjv_table_find(&file->overrides, key));
+static bool has_declared_or_saved_default_key(const pjv_file_state* file, pjv_key key) {
+  return pjv_state_find_param(file, key) || pjv_table_find(&file->disk_defaults, key);
 }
 
-pjv_status pjv_state_get(const pjv_file_state* file, pjv_key key, pjv_value* out) {
-  const pjv_record* override = file->overrides.count ? pjv_table_find(&file->overrides, key) : NULL;
-  if (override && override->value.type != PJV_NONE) {
-    *out = override->value;
+bool pjv_state_has_key(const pjv_file_state* file, pjv_key key) {
+  return has_declared_or_saved_default_key(file, key) || pjv_table_find(&file->overrides, key);
+}
+
+static pjv_status get_current_default(const pjv_file_state* file, pjv_key key, pjv_value* out) {
+  const pjv_record* def = pjv_table_find(&file->disk_defaults, key);
+  if (def) {
+    *out = def->value;
     return PJV_OK;
-  }
-  if (file->disk_defaults.count) {
-    const pjv_record* def = pjv_table_find(&file->disk_defaults, key);
-    if (def) {
-      *out = def->value;
-      return PJV_OK;
-    }
   }
   const pjv_param* param = pjv_state_find_param(file, key);
   if (!file->disk_default_id && param && param->default_value.type != PJV_NONE) {
     *out = param->default_value;
     return PJV_OK;
   }
-  return param || override ? PJV_NO_VALUE : PJV_NOT_FOUND;
+  return param ? PJV_NO_VALUE : PJV_NOT_FOUND;
+}
+
+pjv_status pjv_state_get(const pjv_file_state* file, pjv_key key, pjv_value* out) {
+  const pjv_record* override = pjv_table_find(&file->overrides, key);
+  if (override && override->value.type != PJV_NONE) {
+    *out = override->value;
+    return PJV_OK;
+  }
+  pjv_status status = get_current_default(file, key, out);
+  return status == PJV_NOT_FOUND && override ? PJV_NO_VALUE : status;
+}
+
+pjv_status pjv_state_get_default(const pjv_file_state* file, pjv_key key, pjv_value* out) {
+  pjv_status status = get_current_default(file, key, out);
+  return status == PJV_NOT_FOUND && pjv_table_find(&file->overrides, key) ? PJV_NO_VALUE : status;
+}
+
+pjv_status pjv_state_get_explicit(const pjv_file_state* file, pjv_key key, pjv_value* out) {
+  const pjv_record* override = pjv_table_find(&file->overrides, key);
+  if (override && override->value.type != PJV_NONE) {
+    *out = override->value;
+    return PJV_OK;
+  }
+  return override || has_declared_or_saved_default_key(file, key) ? PJV_NO_VALUE : PJV_NOT_FOUND;
+}
+
+pjv_status pjv_state_get_write_threshold(const pjv_file_state* file, pjv_key key, uint32_t* out) {
+  const pjv_record* override = pjv_table_find(&file->overrides, key);
+  if (!override && !has_declared_or_saved_default_key(file, key)) {
+    return PJV_NOT_FOUND;
+  }
+  *out = override ? override->write_threshold : 0;
+  return PJV_OK;
 }

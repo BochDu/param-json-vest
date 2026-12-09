@@ -193,24 +193,55 @@ void pjv_close(pjv* ctx) {
 
 /* Parameter reads */
 
-static pjv_status get_unlocked(const pjv* ctx, pjv_ref ref, pjv_value* out) {
+typedef pjv_status (*state_value_reader)(const pjv_file_state*, pjv_key, pjv_value*);
+
+static pjv_status lookup_read_index(const pjv* ctx, pjv_ref ref, const void* out, size_t* index) {
   if (!out || !pjv_has_key(ref.key)) {
     return PJV_INVALID_ARGUMENT;
   }
+  return lookup_file_index(ctx, ref.file, index);
+}
+
+static pjv_status get_unlocked(const pjv* ctx, pjv_ref ref, pjv_value* out,
+                               state_value_reader read_value) {
   size_t index;
-  pjv_status status = lookup_file_index(ctx, ref.file, &index);
-  return status == PJV_OK ? pjv_state_get(&ctx->files[index], ref.key, out) : status;
+  pjv_status status = lookup_read_index(ctx, ref, out, &index);
+  return status == PJV_OK ? read_value(&ctx->files[index], ref.key, out) : status;
+}
+
+static pjv_status get_value(const pjv* ctx, pjv_ref ref, pjv_value* out,
+                            state_value_reader read_value) {
+  lock_instance(ctx);
+  pjv_status status = get_unlocked(ctx, ref, out, read_value);
+  unlock_instance(ctx);
+  return status;
 }
 
 pjv_status pjv_get(const pjv* ctx, pjv_ref ref, pjv_value* out) {
+  return get_value(ctx, ref, out, pjv_state_get);
+}
+
+pjv_status pjv_get_default(const pjv* ctx, pjv_ref ref, pjv_value* out) {
+  return get_value(ctx, ref, out, pjv_state_get_default);
+}
+
+pjv_status pjv_get_explicit(const pjv* ctx, pjv_ref ref, pjv_value* out) {
+  return get_value(ctx, ref, out, pjv_state_get_explicit);
+}
+
+pjv_status pjv_get_write_threshold(const pjv* ctx, pjv_ref ref, uint32_t* out) {
+  size_t index;
   lock_instance(ctx);
-  pjv_status status = get_unlocked(ctx, ref, out);
+  pjv_status status = lookup_read_index(ctx, ref, out, &index);
+  if (status == PJV_OK) {
+    status = pjv_state_get_write_threshold(&ctx->files[index], ref.key, out);
+  }
   unlock_instance(ctx);
   return status;
 }
 
 static pjv_status get_typed(const pjv* ctx, pjv_ref ref, pjv_type type, pjv_value* value) {
-  pjv_status status = get_unlocked(ctx, ref, value);
+  pjv_status status = get_unlocked(ctx, ref, value, pjv_state_get);
   return status == PJV_OK && value->type != type ? PJV_VALIDATION_FAILED : status;
 }
 
