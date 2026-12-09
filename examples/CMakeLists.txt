@@ -1,0 +1,16 @@
+# Build the demo, with the native mutex adapter only when locking is enabled.
+add_executable(pjv_demo demo.c)
+if("${CMAKE_RUNTIME_OUTPUT_DIRECTORY}" STREQUAL "")
+    set_target_properties(pjv_demo PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${pjv_binary_dir}")
+endif()
+
+if(pjv_locking)
+    if(NOT WIN32 AND NOT UNIX)
+        message(FATAL_ERROR "The locking example requires Windows or POSIX; other platforms can supply their own callbacks to pjv::pjv.")
+    endif()
+    add_subdirectory(sync)
+    target_compile_definitions(pjv_demo PRIVATE PJV_DEMO_NATIVE_MUTEX=1)
+    target_link_libraries(pjv_demo PRIVATE pjv_sync_native)
+else()
+    target_link_libraries(pjv_demo PRIVATE pjv::pjv)
+endif()

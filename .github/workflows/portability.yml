@@ -1,0 +1,119 @@
+name: Portability
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  format:
+    name: Coding style (clang-format 18)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang-format 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-format-18
+      - name: Check formatted files
+        run: |
+          clang-format-18 --version
+          git ls-files -z -- 'include/*.h' 'include/*.hpp' examples/demo.c \
+            tests/integration/downstream/consumer.cpp |
+            xargs -0 -r clang-format-18 --dry-run --Werror
+      - name: Report remaining format differences
+        continue-on-error: true
+        run: |
+          git ls-files -z -- '*.c' '*.h' '*.cpp' '*.hpp' \
+            ':(exclude,glob)third_party/**' |
+            xargs -0 -r clang-format-18 --dry-run --Werror --ferror-limit=1
+
+  host:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux GCC (core)
+            os: ubuntu-24.04
+            generator: Unix Makefiles
+            cc: gcc
+            cxx: g++
+            locking: 'OFF'
+            conversion: 'OFF'
+          - name: Linux Clang (locking and conversion)
+            os: ubuntu-24.04
+            generator: Unix Makefiles
+            cc: clang
+            cxx: clang++
+            locking: 'ON'
+            conversion: 'ON'
+          - name: Windows MSVC (conversion)
+            os: windows-2022
+            generator: Visual Studio 17 2022
+            cc: cl
+            cxx: cl
+            locking: 'OFF'
+            conversion: 'ON'
+          - name: Windows MSVC (locking)
+            os: windows-2022
+            generator: Visual Studio 17 2022
+            cc: cl
+            cxx: cl
+            locking: 'ON'
+            conversion: 'OFF'
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      PJV_GENERATOR: ${{ matrix.generator }}
+      PJV_LOCKING: ${{ matrix.locking }}
+      PJV_CONVERSION: ${{ matrix.conversion }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build-host -G "$PJV_GENERATOR" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPJV_BUILD_TESTS=ON -DPJV_BUILD_EXAMPLE=ON -DPJV_BUILD_CONVERTER=ON \
+            -DPJV_TEST_REQUIRE_CXX=ON -DPJV_ENABLE_LOCKING="$PJV_LOCKING" \
+            -DPJV_ENABLE_SNAPSHOT_CONVERSION="$PJV_CONVERSION"
+      - name: Build
+        run: cmake --build build-host --config Release --parallel
+      - name: Test
+        working-directory: build-host
+        shell: bash
+        run: |
+          cmake -E make_directory test-results
+          ctest -C Release --output-on-failure --no-tests=error --output-junit test-results/junit.xml
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ strategy.job-index }}
+          path: build-host/test-results/junit.xml
+          if-no-files-found: ignore
+
+  arm:
+    name: Bare-metal ARM Cortex-M4 build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ARM compiler and C library headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - name: Configure core library
+        run: |
+          cmake -S . -B build-arm \
+            -DCMAKE_SYSTEM_NAME=Generic -DCMAKE_SYSTEM_PROCESSOR=arm \
+            -DCMAKE_C_COMPILER=arm-none-eabi-gcc -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_C_FLAGS='-mcpu=cortex-m4 -mthumb' \
+            -DPJV_ENABLE_LOCKING=ON -DPJV_ENABLE_SNAPSHOT_CONVERSION=OFF
+      - name: Cross-compile
+        run: cmake --build build-arm --parallel

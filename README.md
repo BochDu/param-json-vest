@@ -41,8 +41,9 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| [`src/`](src/) | 参数核心、可选互斥回调、状态、存储、BIN 编解码及共享头文件 |
-| [`src/convert/`](src/convert/) | 可选的双向内存转换：[公开头](src/convert/pjv_snapshot_convert.h)、转换实现和私有 JSON 编解码 |
+| [`include/`](include/) | 公开头文件；可选转换头位于 [`include/convert/`](include/convert/) |
+| [`src/`](src/) | 参数核心、互斥回调、状态、存储、BIN 编解码和内部头 |
+| [`src/convert/`](src/convert/) | 可选的双向内存转换实现和私有 JSON 编解码 |
 | [`tools/pjv_convert.c`](tools/pjv_convert.c) | 主机快照转换命令行和文件读写 |
 | [`examples/`](examples/) | 接入示例、[`examples/storage/`](examples/storage/) 的 POSIX 存储、[`examples/sync/`](examples/sync/) 的 Windows / POSIX 锁适配 |
 | [`tests/`](tests/)、[`third_party/`](third_party/) | 回归测试、性能基准与随附的 Parson |
@@ -51,7 +52,7 @@
 
 ## 快速开始
 
-构建设备库和示例需要 CMake 3.16+ 和 C11 编译器。[`examples/demo.c`](examples/demo.c) 通过 `pjv_open` 打开实例并读取默认值，不访问磁盘。下面的命令在 Windows 或 POSIX 启用示例的原生互斥锁；改成 `-DPJV_ENABLE_LOCKING=OFF` 后，同一个示例无需互斥锁即可运行。
+构建设备库和示例需要 CMake 3.16+ 和 C11 编译器。[`examples/demo.c`](examples/demo.c) 使用固定大小的内存缓冲区演示读取默认值、保存、关闭和重新打开，不访问磁盘，也不模拟断电持久化。下面的命令在 Windows 或 POSIX 启用示例的原生互斥锁；改成 `-DPJV_ENABLE_LOCKING=OFF` 后，同一个示例无需互斥锁即可运行。
 
 ```sh
 cmake -S . -B build-example -DPJV_BUILD_EXAMPLE=ON -DPJV_BUILD_TESTS=ON -DPJV_ENABLE_LOCKING=ON
@@ -59,7 +60,7 @@ cmake --build build-example --config Release --target pjv_demo
 cmake -E chdir build-example ctest -C Release -R "^pjv[.]demo$" -V
 ```
 
-预期输出 `profile = normal`。在 Windows 或 POSIX 本机构建中，开启 `PJV_BUILD_TESTS` 和 `PJV_ENABLE_LOCKING` 会注册独立的原生并发用例 `pjv.sync_native`，无需启用示例。单独验证并发：
+预期依次输出 `profile = normal` 和 `reopened profile = eco`。在 Windows 或 POSIX 本机构建中，开启 `PJV_BUILD_TESTS` 和 `PJV_ENABLE_LOCKING` 会注册独立的原生并发用例 `pjv.sync_native`，无需启用示例。单独验证并发：
 
 ```sh
 cmake --build build-example --config Release --target pjv_sync_tests
@@ -68,14 +69,14 @@ cmake -E chdir build-example ctest -C Release -R "^pjv[.]sync_native$" --output-
 
 ## 接入
 
-将库放在应用的 `vendor/param-json-vest` 目录，在定义应用目标 `my_app` 后添加：
+在父工程启用 C 语言，将库放在应用的 `vendor/param-json-vest` 目录，在定义应用目标 `my_app` 后添加：
 
 ```cmake
 add_subdirectory(vendor/param-json-vest)
 target_link_libraries(my_app PRIVATE pjv::pjv)
 ```
 
-应用包含 [`pjv.h`](src/pjv.h) 即可使用 API；如需手写参数表的辅助宏或 `.def` 清单，再使用 [`pjv_schema.h`](src/pjv_schema.h)。接入步骤：
+应用包含 [`pjv.h`](include/pjv.h) 即可使用 API；如需手写参数表的辅助宏或 `.def` 清单，再使用 [`pjv_schema.h`](include/pjv_schema.h)。主 API 可从 C++ 调用；参数表辅助宏面向 C11。接入步骤：
 
 1. 配置参数表、[存储回调](USAGE.md#存储回调与提交)和写入来源；受限文件还需提供鉴权回调才能显式写入。
 2. 调用 `pjv_open` 加载快照。应用可用 `pjv_default_id_changed` 和 `pjv_default_uuid_changed` 分别检查手写标签和实际默认值；需要使用固件内置默认值时，调用 `pjv_sync_defaults`。快照缺失时可直接读取内置默认值。详见[读取与维护](USAGE.md#读取与维护)。
@@ -85,13 +86,15 @@ target_link_libraries(my_app PRIVATE pjv::pjv)
 
 ### 目录与移植
 
-每个模块的 `.c` 和 `.h` 放在同一目录。CMake 目标会传递相应的头文件搜索路径，应用仍按文件名包含头文件，例如 `#include "pjv.h"`。手动构建时按下表选择源文件：
+最小 CMake 源码接入保留根 `CMakeLists.txt`、`src/` 和 `include/`，并随源码保留许可证。根文件负责选择构建目标；[`src/pjv-library.cmake`](src/pjv-library.cmake) 定义核心库，[`src/pjv-config.cmake`](src/pjv-config.cmake) 处理功能开关和兼容配置。默认作为子项目接入不需要 `examples/`、`tests/`、`tools/` 或 `third_party/`；如果将最小副本作为独立宿主工程构建，须显式指定 `-DPJV_BUILD_TESTS=OFF -DPJV_BUILD_CONVERTER=OFF`。启用转换时再按下表保留对应依赖。
+
+CMake 目标只向下游传递公开头的搜索路径，`#include "pjv.h"` 等包含写法不变。此前直接从 `src/` 查找公开头的项目，需改为从 `include/` 查找。手动构建时按下表选择源文件：
 
 | 构建范围 | 源文件 | 头文件搜索路径 |
 | --- | --- | --- |
-| 设备库（互斥开启或关闭） | `src/pjv.c`、`src/pjv_state.c`、`src/pjv_store.c`、`src/pjv_codec.c` | `src/` |
+| 设备库（互斥开启或关闭） | `src/pjv.c`、`src/pjv_state.c`、`src/pjv_store.c`、`src/pjv_codec.c` | `include/`；编译库时可加私有的 `src/` |
 | Windows / POSIX 示例的互斥适配 | `examples/sync/pjv_sync_native.c` | 再加 `examples/sync/`；POSIX 还需链接平台线程库 |
-| 设备库启用双向转换（在默认构建之上增加） | `src/convert/pjv_snapshot_convert.c`、`src/convert/pjv_codec_json.c`、`third_party/parson_pjv/pjv_parson.c` | 再加 `src/convert/`；库编译还需 `third_party/parson_pjv/` |
+| 设备库启用双向转换（在默认构建之上增加） | `src/convert/pjv_snapshot_convert.c`、`src/convert/pjv_codec_json.c`、`third_party/parson_pjv/pjv_parson.c` | 再加 `include/convert/`；编译库还需私有的 `src/`、`third_party/parson_pjv/` |
 
 应用提供存储回调，编译器使用 C11；平台需要时链接数学库，并按工具链启用代码尺寸优化和未引用段裁剪。
 
@@ -112,11 +115,11 @@ if (status == PJV_OK && timeout_ms > 1500) {
 
 ### 编译期配置
 
-设备快照固定使用 BIN。[`src/pjv_config.h`](src/pjv_config.h) 中的 `PJV_SNAPSHOT_EXTENSION` 固定为 `"bin"`，供应用拼接路径。设备库须满足 [BIN 的平台要求](USAGE.md#快照与边界)。
+设备快照固定使用 BIN。[`include/pjv_config.h`](include/pjv_config.h) 中的 `PJV_SNAPSHOT_EXTENSION` 固定为 `"bin"`，供应用拼接路径。设备库须满足 [BIN 的平台要求](USAGE.md#快照与边界)。
 
-设备默认不编入 JSON 转换或 Parson。如需双向内存转换，把 `src/pjv_config.h` 中的 `PJV_HOST_CONVERTER` 设为 `1`，或通过工具链的全局 C 编译选项传入 `-DPJV_HOST_CONVERTER=1`。库和应用须使用相同配置，不要只给单个目标或单个构建类型定义该宏。此开关不改变设备存储格式，也不控制主机工具。接口位置和用法见[设备端内存接口](USAGE.md#设备端内存接口)。
+设备默认不编入 JSON 转换或 Parson。如需双向内存转换，配置 `-DPJV_ENABLE_SNAPSHOT_CONVERSION=ON`。手动构建时，在库与调用方的编译选项中统一设置 `PJV_HOST_CONVERTER=1`。此开关不改变设备存储格式，也不控制主机工具。见[设备端内存接口](USAGE.md#设备端内存接口)。
 
-`PJV_ENABLE_LOCKING` 默认是 `0`，不调用互斥回调。开启时任选一种方式：在 `src/pjv_config.h` 设为 `1`、使用全局 C 编译选项 `-DPJV_ENABLE_LOCKING=1`、设置同名 CMake 选项为 `ON`，或在父工程调用 `add_subdirectory()` 前使用 `add_compile_definitions(PJV_ENABLE_LOCKING=1)`。不要在不同目标或构建类型中混用开关值。开关不会改变 `pjv_config` 的布局或公开 API。
+互斥回调默认关闭。使用 CMake 时设置 `-DPJV_ENABLE_LOCKING=ON` 开启；手动构建时统一设置 `PJV_ENABLE_LOCKING=1`。CMake 中两项功能设置为空时仍会读取配置头、全局 C 编译选项和父工程目录级宏，兼容已有接法。新接入建议选一种配置来源，不要为同一次构建指定冲突的开关值。
 
 设备库默认使用 `malloc()` / `free()`。如需板级分配器，在 `add_subdirectory()` 后为设备库目标单独指定头文件：
 
@@ -128,13 +131,15 @@ pjv_use_allocator(pjv "${CMAKE_CURRENT_SOURCE_DIR}/board/pjv_allocator.h")
 
 | CMake 选项 | 默认值 | 作用 |
 | --- | --- | --- |
-| `PJV_BUILD_TESTS` | 独立构建 `ON`，作为子项目 `OFF` | 构建并注册回归测试。作为子项目开启时，父工程还须在顶层调用 `enable_testing()` 或启用 `CTest`。 |
+| `PJV_BUILD_TESTS` | 仅主机本机构建且为独立工程时 `ON` | 构建并注册回归测试。作为子项目开启时，父工程还须在顶层调用 `enable_testing()` 或启用 `CTest`。 |
 | `PJV_BUILD_EXAMPLE` | `OFF` | 构建 `pjv_demo`；启用互斥时使用 Windows / POSIX 原生锁适配。 |
 | `PJV_BUILD_BENCHMARKS` | `OFF` | 构建性能基准。 |
-| `PJV_ENABLE_LOCKING` | 空（从配置头、全局 C 编译选项或父工程目录级定义读取，默认 `0`） | `ON` 编入可选互斥回调调用，`OFF` 不编入；两者都链接 `pjv::pjv`。 |
+| `PJV_BUILD_CONVERTER` | 仅主机本机构建且为独立工程时 `ON` | 单独构建主机工具 `pjv_convert`；交叉编译时请另开主机构建目录。 |
+| `PJV_ENABLE_SNAPSHOT_CONVERSION` | 空（默认不启用） | 控制 `pjv::pjv` 是否包含可选的内存转换和 Parson。 |
+| `PJV_ENABLE_LOCKING` | 空（默认不启用） | `ON` 编入可选互斥回调调用，`OFF` 不编入；两者都链接 `pjv::pjv`。 |
 | `PJV_MATH_LIBRARY` | MSVC 为空，其他为 `m` | 指定数学库；由 C 运行库提供时可设为空。 |
 
-GNU/Clang 构建对设备库启用 `-Os` 和函数／数据分段；最终链接是否裁掉未引用的段由应用决定。量产参数表按 `(group, key)` 排序可避免分配索引；乱序时使用无递归、无额外堆分配的原地堆排序整理索引。恢复清单有序时单向扫描，不分配匹配缓冲；乱序时用每个已有覆盖项一位的临时位图标记命中的键。两种清单都接受重复键。
+库不强制优化级别或函数／数据分段，由应用的构建类型和工具链决定。量产参数表按 `(group, key)` 排序可避免分配索引；乱序时使用无递归、无额外堆分配的原地堆排序整理索引。恢复清单有序时单向扫描，不分配匹配缓冲；乱序时用每个已有覆盖项一位的临时位图标记命中的键。两种清单都接受重复键。
 
 批写条目按 `(group, key)` 排序时，无变化不分配临时缓冲，多项变化只暂存变化项。只更新已有覆盖项而不增删记录时，不复制整张覆盖表；否则还需暂存新的覆盖表。乱序批写需要暂存并排序整批条目以检查重复键。BIN 的 CRC32 使用 64 字节只读查找表减少逐位计算。
 
@@ -145,7 +150,7 @@ GNU/Clang 构建对设备库启用 `-Os` 和函数／数据分段；最终链接
 [`tools/pjv_convert.c`](tools/pjv_convert.c) 是独立的 C 命令行工具，与设备端内存转换共用编解码。用主机原生 C 编译器构建一次，之后直接传入完整的 `.json` 或 `.bin` 快照路径。裸 Flash 须先按应用的存储布局导出快照原始字节和准确长度，不包含存储头或分区填充。
 
 ```sh
-cmake -S . -B build-host -DPJV_BUILD_TESTS=OFF
+cmake -S . -B build-host -DPJV_BUILD_TESTS=OFF -DPJV_BUILD_CONVERTER=ON
 cmake --build build-host --config Release --target pjv_convert
 ./build-host/pjv_convert "path/to/machine.json"
 ./build-host/pjv_convert "path/to/machine.bin" "path/to/machine-restored.json"
@@ -166,6 +171,18 @@ cmake -S . -B build-check -DCMAKE_BUILD_TYPE=Release -DPJV_BUILD_TESTS=ON
 cmake --build build-check
 (cd build-check && ctest --output-on-failure)
 ```
+
+本机构建中的 `pjv.downstream.off` 和 `pjv.downstream.on` 用独立父工程分别检查核心和启用可选功能的接入：只链接 `pjv::pjv`，不注册主机工具，并运行内存后端的保存/重开示例。有 C++ 编译器时也检查 C++ 调用和链接；设置 `-DPJV_TEST_REQUIRE_CXX=ON` 后，没有 C++ 编译器会使下游测试失败。
+
+[移植性 CI](.github/workflows/portability.yml) 运行现有 CTest 测试，不需要额外的单测框架。宿主测试失败会使任务失败，并保存 JUnit 报告 `build-host/test-results/junit.xml`。核心库和 C 用例要求 C11；独立的 C++ 用例用 C++17，不改变核心库或下游目标的语言要求。
+
+| 范围 | CI 工具链 | 验证 |
+| --- | --- | --- |
+| Linux 宿主 | Ubuntu 24.04 runner 的 GCC、Clang | CTest、C/C++ 下游接入、锁和转换开关 |
+| Windows 宿主 | Windows Server 2022 runner 的 Visual Studio 2022 / MSVC | CTest、C/C++ 下游接入、锁和转换开关 |
+| 裸机 ARM | Ubuntu 24.04 的 `gcc-arm-none-eabi`、newlib | Cortex-M4 核心静态库编译；不代表固件链接、板上运行或 Flash 断电验证 |
+
+GCC、Clang、MSVC 和 ARM 编译器的具体版本由各任务的 CMake 配置日志记录。格式检查固定使用 `clang-format` 18 和仓根 `.clang-format`：公开头、内存示例和 C++ 下游用例的格式错误会使任务失败，其余自研源码暂只报告差异，`third_party/` 不参加格式检查。存量格式收敛宜单独提交；此检查不是 MISRA 合规验证。
 
 [`third_party/parson_pjv/pjv_parson_port.cmake`](third_party/parson_pjv/pjv_parson_port.cmake) 从固定版本的上游源码重新生成定制 Parson，`pjv.parson_port` 测试验证生成结果与仓库中的副本一致。正常构建直接使用该副本，不运行维护脚本。
 

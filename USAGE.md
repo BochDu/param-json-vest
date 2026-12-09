@@ -4,7 +4,7 @@
 
 ## 接入配置
 
-[`pjv_config`](src/pjv.h) 由调用方持有，配置及其引用的数据在整个句柄生命周期内须保持有效且不变。
+[`pjv_config`](include/pjv.h) 由调用方持有，配置及其引用的数据在整个句柄生命周期内须保持有效且不变。
 
 | 配置项 | 用途 |
 | --- | --- |
@@ -130,7 +130,7 @@ Windows 和 POSIX 的接入示例见 [`examples/demo.c`](examples/demo.c)，构�
 
 ## 存储回调与提交
 
-应用通过 [`pjv_storage`](src/pjv.h) 传入回调，库不直接访问文件系统。存储始终使用 `.path`，而不是逻辑名 `.name`。长度统一按字节计。
+应用通过 [`pjv_storage`](include/pjv.h) 传入回调，库不直接访问文件系统。存储始终使用 `.path`，而不是逻辑名 `.name`。长度统一按字节计。
 
 | 回调 | 接入契约 |
 | --- | --- |
@@ -171,8 +171,8 @@ BIN 采用小端格式，校验版本、CRC32 和内部记录边界；CRC32 用�
 
 ### 设备端内存接口
 
-1. 按[编译期配置](README.md#编译期配置)将 `PJV_HOST_CONVERTER` 设为 `1` 并重新构建。链接 `pjv::pjv` 的 CMake 应用会继承 `src/convert/` 头文件搜索路径；手动构建见[移植说明](README.md#目录与移植)。
-2. 包含 [`pjv_snapshot_convert.h`](src/convert/pjv_snapshot_convert.h)，调用 `pjv_snapshot_convert(source, target, input, input_size, &output, &output_size)`。源格式和目标格式分别用 `PJV_SNAPSHOT_JSON` 或 `PJV_SNAPSHOT_BIN` 指定；输入是一份完整快照的内存缓冲区。
+1. 按[编译期配置](README.md#编译期配置)将 CMake 选项 `PJV_ENABLE_SNAPSHOT_CONVERSION` 设为 `ON` 并重新构建。链接 `pjv::pjv` 的 CMake 应用会继承 `include/convert/` 头文件搜索路径；手动构建见[移植说明](README.md#目录与移植)。
+2. 包含 [`pjv_snapshot_convert.h`](include/convert/pjv_snapshot_convert.h)，调用 `pjv_snapshot_convert(source, target, input, input_size, &output, &output_size)`。源格式和目标格式分别用 `PJV_SNAPSHOT_JSON` 或 `PJV_SNAPSHOT_BIN` 指定；输入是一份完整快照的内存缓冲区。
 3. 成功后用 `pjv_snapshot_convert_free(output)` 释放结果，不要直接调用 `free()`。失败时，`output` 和 `output_size` 保持不变。
 
 JSON 输入不要求末尾 NUL；JSON 输出带末尾 NUL，长度不计终止符。转换不读写存储；`pjv_open` 仍只加载 BIN。转换需要临时状态和缓冲区，资源受限的设备可保持默认关闭。

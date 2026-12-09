@@ -1,0 +1,13 @@
+# Build the host converter independently of device-side conversion.
+add_executable(pjv_convert pjv_convert.c ${pjv_snapshot_sources})
+if("${CMAKE_RUNTIME_OUTPUT_DIRECTORY}" STREQUAL "")
+    set_target_properties(pjv_convert PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${pjv_binary_dir}")
+endif()
+pjv_add_snapshot_conversion(pjv_convert)
+target_compile_features(pjv_convert PRIVATE c_std_11)
+target_compile_definitions(pjv_convert PRIVATE PJV_BUILD_HOST_TOOL=1)
+target_include_directories(pjv_convert PRIVATE "${pjv_include_dir}" "${pjv_include_dir}/convert" "${pjv_src_dir}")
+target_link_libraries(pjv_convert PRIVATE ${PJV_MATH_LIBRARY})
+if(MINGW)
+    target_link_options(pjv_convert PRIVATE -municode)
+endif()
