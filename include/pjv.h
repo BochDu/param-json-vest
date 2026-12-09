@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-/** @brief Opaque parameter instance owned by the caller after pjv_open(). */
+/** @brief Opaque parameter instance owned by the caller after a successful open. */
 typedef struct pjv pjv;
 
 /** @brief Result of a parameter, snapshot, or storage operation. */
@@ -84,7 +84,7 @@ typedef struct {
   pjv_key key;
   pjv_type type;
   pjv_value default_value;
-  /* Inclusive bounds on built-in defaults, writes, and saved integer-only values. */
+  /* Inclusive bounds on built-in defaults, writes, and saved numbers checked on open. */
   const pjv_bounds* bounds;
   /* Optional for PJV_NUMBER; require an integral double in [-2^53, 2^53]. */
   bool integer_only;
@@ -137,9 +137,20 @@ typedef struct {
    * @param[in] data Buffer previously returned by read_all.
    * @param[in] size Original buffer length in bytes.
    * @note When omitted, PJV uses standard free(), not its custom allocator.
+   *       Set this to pjv_release_read_default() to opt in to PJV's allocator.
    */
   void (*release_read)(void* user, char* data, size_t size);
 } pjv_storage;
+
+/**
+ * @brief Release a read buffer with PJV_FREE, or standard free() without a custom allocator.
+ * @param[in] user Backend context; ignored.
+ * @param[in] data Buffer allocated with the allocator used by this PJV build
+ *                 (PJV_MALLOC, or standard malloc() without a custom allocator).
+ * @param[in] size Original buffer length in bytes; ignored.
+ * @note Use this explicitly as pjv_storage::release_read only for matching allocations.
+ */
+void pjv_release_read_default(void* user, char* data, size_t size);
 
 /**
  * @brief Authorize a batch for a restricted file before normal write checks.
@@ -191,8 +202,10 @@ typedef struct {
  * @retval PJV_OK The instance is ready to use. Missing snapshots use built-in defaults.
  * @retval PJV_INVALID_ARGUMENT Invalid configuration or built-in default.
  * @retval PJV_FORMAT_ERROR Invalid snapshot, including saved integer or fixed-length byte
- * violations.
+ * violations for known keys.
  * @return Other failures include backend errors and allocation failure.
+ * @note Legacy loading permits unknown saved keys and may accept other saved type or range
+ *       mismatches. Use pjv_open_strict() to require schema conformance.
  * @note A writable handle must be the sole writer of each snapshot from open through close,
  *       including path aliases and external writers; PJV does not reload before saving.
  * @note With locking enabled and callbacks set, operations serialize on the configured mutex,
@@ -200,6 +213,20 @@ typedef struct {
  *       Do not pre-acquire the mutex or re-enter the same handle from a callback.
  */
 pjv_status pjv_open(const pjv_config* config, pjv** out);
+
+/**
+ * @brief Open an instance and validate saved BIN records against the configured schema.
+ * @param[in] config Borrowed configuration; keep it and its referenced data unchanged until close.
+ * @param[out] out Caller-owned handle on success; set to NULL on failure if provided.
+ * @retval PJV_OK All saved records are compatible. Missing snapshots use built-in defaults.
+ * @retval PJV_FORMAT_ERROR Invalid snapshot, unknown saved key (including threshold-only records),
+ *         or a saved default or explicit value that violates its declared type, numeric bounds,
+ *         integer constraint, or fixed byte length.
+ * @return Other results, locking, and ownership rules are the same as for pjv_open().
+ * @note Does not write to storage. Configured keys may be absent from an existing snapshot;
+ *       the saved default layer is still used without per-key fallback (see pjv_get()).
+ */
+pjv_status pjv_open_strict(const pjv_config* config, pjv** out);
 
 /**
  * @brief Close an instance and release its resources without saving.
