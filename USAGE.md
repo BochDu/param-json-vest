@@ -21,13 +21,15 @@
 
 ## 参数清单
 
-`.def` 清单同时生成参数表和编译期键索引。清单至少包含一行，按组名、键名排序，行间不加逗号；`.params` 和 `.param_count` 由宏填充。下面是 `machine.def` 的最小示例：
+`.def` 清单同时生成参数表和编译期键索引。每个 `PJV_SCHEMA` 至少包含一行，按组名、键名排序，行间不加逗号；`.params` 和 `.param_count` 由宏填充。下面是 [`settings.def`](examples/params/settings.def) 的第一版：
 
 ```c
-#define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(machine)
+#define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(settings_v1)
 PJV_SCHEMA(
-    (.path = "machine." PJV_SNAPSHOT_EXTENSION, .default_id = "machine-v1"),
-    PJV_ROW_INTEGER(client, connect_timeout_ms, 3000, PJV_BOUNDS(100, 60000))
+    (.name = "settings", .path = "settings." PJV_SNAPSHOT_EXTENSION, .default_id = "air-v1"),
+    PJV_ROW_BOOL(fan, quiet_mode, false)
+    PJV_ROW_INTEGER(fan, speed, 2, PJV_BOUNDS(1, 5))
+    PJV_ROW_INTEGER(sensor, offset, 0, PJV_BOUNDS(-20, 20))
 )
 #undef PJV_SCHEMA_SYMBOL
 ```
@@ -37,7 +39,7 @@ PJV_SCHEMA(
 ```c
 #include "pjv_schema.h"
 #define PJV_SCHEMA_EMIT PJV_SCHEMA_DECLARE
-#include "machine.def"
+#include "params/settings.def"
 #undef PJV_SCHEMA_EMIT
 ```
 
@@ -46,11 +48,11 @@ PJV_SCHEMA(
 ```c
 #include "pjv_schema.h"
 #define PJV_SCHEMA_EMIT PJV_SCHEMA_DEFINE
-#include "machine.def"
+#include "params/settings.def"
 #undef PJV_SCHEMA_EMIT
 ```
 
-将 `PJV_SCHEMA_FILE(machine)` 加入应用的文件配置表，在调用处用 `PJV_KEY(machine, client, connect_timeout_ms)` 获取 `pjv_ref`。`machine` 是 C 符号的短名，不是快照路径；键引用优先使用配置的 `.name`，未配置则使用 `.path`。若路径在运行时设置，请在清单中指定稳定的 `.name`，再为配置表中的副本设置 `.path`。完整的声明与定义见 [`tests/core/test_schema.c`](tests/core/test_schema.c) 和 [`tests/core/test_schema_def.c`](tests/core/test_schema_def.c)。
+将 `PJV_SCHEMA_FILE(settings_v1)` 加入应用的文件配置表，在调用处用 `PJV_KEY(settings_v1, fan, speed)` 获取 `pjv_ref`。`settings_v1` 是 C 符号的短名，不是快照路径；键引用优先使用 `.name`，未配置则使用 `.path`。同一清单可以声明同一逻辑文件的多个版本，但一个句柄只能注册其中一版；示例关闭句柄后才切换到 `settings_v2`。若路径在运行时设置，请在清单中指定稳定的 `.name`，再为配置表中的副本设置 `.path`。完整接入见 [`examples/demo.c`](examples/demo.c)。
 
 声明和定义必须展开完全相同的清单行与顺序：`PJV_KEY` 用声明时生成的索引引用定义中的参数表，不要按编译单元条件增删行。
 
@@ -67,7 +69,7 @@ PJV_SCHEMA(
 
 `PJV_ROW_INTEGER` 只接受从 −9,007,199,254,740,992 到 +9,007,199,254,740,992（即 −2⁵³ 到 +2⁵³，含端点）的整数。这个区间内的每个整数都能用 binary64 `double` 精确表示。内置默认值、新写入和快照中的默认值及显式值都要通过这项校验；`PJV_BOUNDS` 可以进一步缩小区间，`PJV_NO_BOUNDS` 不会取消这项限制。库校验的是转换后的 `double`，不能检测转换前已经发生的舍入。普通 `PJV_ROW_NUMBER` 不受此区间限制。
 
-在 `.def` 中用 `PJV_ROW_BYTES(device, vendor_data, 45, vendor_default)` 声明固定 45 字节；在展开定义的文件中先定义 `static const uint8_t vendor_default[45] = {0};`。手写表可用 `PJV_PARAM_BYTES`，如无默认值则直接配置 `.type = PJV_BYTES` 和 `.bytes_length = 45`。长度单位是字节，不是位。默认数组和写入值必须刚好符合声明长度，不补零、不截断。
+有默认值时，在 `.def` 中用 `PJV_ROW_BYTES(device, vendor_data, 45, vendor_default)` 声明固定 45 字节，并在展开定义前定义默认数组（例如 `static const uint8_t vendor_default[45] = {0};`）。无默认值时，用 `PJV_ROW_BYTES_NO_DEFAULT(identity, key_id, 4)`，见 [`factory.def`](examples/params/factory.def)；在没有保存值也没有默认值时，读取返回 `PJV_NO_VALUE`。手写表可分别用 `PJV_PARAM_BYTES` 和 `PJV_PARAM_BYTES_NO_DEFAULT`。长度单位是字节，不是位。默认数组和写入值必须刚好符合声明长度，不补零、不截断。
 
 `pjv_get_bytes(ctx, ref, buffer, capacity, &size)` 把原始字节读入调用方的 `uint8_t` 缓冲区；可以按参数的固定长度准备容量。写入时用 `pjv_write_bytes(ctx, ref, source, value)` 按值传入 `pjv_bytes`，批量写入用 `pjv_value_bytes(value)` 构造条目。实际字节可用 `0xNN` 初始化，例如 `const uint8_t data[] = {0x00, 0xff};`，再用 `pjv_bytes value = { .data = data, .length = sizeof(data) };`。这是两个原始字节，不是字符串 `"0x00ff"`。
 

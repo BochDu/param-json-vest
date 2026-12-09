@@ -88,6 +88,15 @@
                      .as = {.bytes = {(array_), PJV_SCHEMA_DETAIL_BYTES_ARRAY_LENGTH(array_)}}}, \
    .bytes_length = (length_)}
 
+/**
+ * @brief Build a pjv_param initializer for fixed-length bytes with no built-in default.
+ * @param group_ Bare group identifier.
+ * @param key_ Bare key identifier.
+ * @param length_ Required byte length.
+ */
+#define PJV_PARAM_BYTES_NO_DEFAULT(group_, key_, length_) \
+  {.key = {#group_, #key_}, .type = PJV_BYTES, .bytes_length = (length_)}
+
 #define PJV_SCHEMA_DETAIL_BYTES_ARRAY_LENGTH(array_)    \
   _Generic(&(array_),                                   \
       const uint8_t(*)[sizeof(array_)]: sizeof(array_), \
@@ -186,6 +195,15 @@
  */
 #define PJV_ROW_BYTES(group_, key_, length_, array_) \
   PJV_SCHEMA_EMIT(ROW)(group_, key_, PJV_PARAM_BYTES(group_, key_, length_, array_))
+
+/**
+ * @brief Add a fixed-length byte row without a built-in default to a schema list.
+ * @param group_ Bare group identifier.
+ * @param key_ Bare key identifier.
+ * @param length_ Required byte length.
+ */
+#define PJV_ROW_BYTES_NO_DEFAULT(group_, key_, length_) \
+  PJV_SCHEMA_EMIT(ROW)(group_, key_, PJV_PARAM_BYTES_NO_DEFAULT(group_, key_, length_))
 
 /**
  * @brief Expand a short file ID to the C symbol for a schema file.

@@ -1,33 +1,8 @@
 #define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(factory)
-
 PJV_SCHEMA(
-    (.name = "factory",
-     .default_id = "demo-factory-v1",
-     .restricted_write = true),
-
-    PJV_ROW_NUMBER(calibration, current_scale, 1, PJV_BOUNDS(0.8, 1.2))
-    PJV_ROW_NUMBER(calibration, humidity_gain, 1, PJV_BOUNDS(0.8, 1.2))
-    PJV_ROW_NUMBER(calibration, humidity_offset_percent, 0, PJV_BOUNDS(-15, 15))
-    PJV_ROW_INTEGER(calibration, sample_count, 16, PJV_BOUNDS(1, 128))
-    PJV_ROW_NUMBER(calibration, temperature_gain, 1, PJV_BOUNDS(0.8, 1.2))
-    PJV_ROW_NUMBER(calibration, temperature_offset_c, -0.25, PJV_BOUNDS(-5, 5))
-    PJV_ROW_NUMBER(calibration, voltage_scale, 1, PJV_BOUNDS(0.8, 1.2))
-
-    PJV_ROW_NUMBER(limits, backlight_cap_percent, 90, PJV_BOUNDS(0, 100))
-    PJV_ROW_BOOL(limits, enforce, true)
-    PJV_ROW_NUMBER(limits, max_current_a, 1.5, PJV_BOUNDS(0.5, 3))
-    PJV_ROW_NUMBER(limits, max_supply_v, 5.25, PJV_BOUNDS(5, 6))
-    PJV_ROW_NUMBER(limits, max_temperature_c, 70, PJV_BOUNDS(30, 90))
-    PJV_ROW_NUMBER(limits, min_supply_v, 4.75, PJV_BOUNDS(4, 5))
-    PJV_ROW_NUMBER(limits, min_temperature_c, -10, PJV_BOUNDS(-40, 20))
-
-    PJV_ROW_STRING(metadata, hardware_rev, "A1")
-    PJV_ROW_STRING(metadata, label, "built-in")
-    PJV_ROW_STRING(metadata, manufacturer, "Example Devices")
-    PJV_ROW_STRING(metadata, market, "global")
-    PJV_ROW_STRING(metadata, model, "Demo Station")
-    PJV_ROW_INTEGER(metadata, production_year, 2026, PJV_BOUNDS(2020, 2100))
-    PJV_ROW_STRING(metadata, serial, "demo-0000")
+    (.name = "factory", .path = "factory." PJV_SNAPSHOT_EXTENSION,
+     .default_id = "factory-v1", .restricted_write = true),
+    /* Non-secret reference to a provisioned key, not its key material. */
+    PJV_ROW_BYTES_NO_DEFAULT(identity, key_id, 4)
 )
-
 #undef PJV_SCHEMA_SYMBOL

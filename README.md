@@ -52,7 +52,7 @@
 
 ## 快速开始
 
-构建设备库和示例需要 CMake 3.16+ 和 C11 编译器。[`examples/demo.c`](examples/demo.c) 使用固定大小的内存缓冲区演示读取默认值、保存、关闭和重新打开，不访问磁盘，也不模拟断电持久化。下面的命令在 Windows 或 POSIX 启用示例的原生互斥锁；改成 `-DPJV_ENABLE_LOCKING=OFF` 后，同一个示例无需互斥锁即可运行。
+构建设备库和示例需要 CMake 3.16+ 和 C11 编译器。[`examples/demo.c`](examples/demo.c) 以虚拟空气净化器为例，展示宿主如何使用 PJV 实现 UI 设置、OTA 默认值更新、产线配置与选择性恢复出厂。示例用内存保存两份 BIN 快照，支持关闭后重新打开，不访问磁盘，也不模拟断电持久化。下面的命令在 Windows 或 POSIX 启用原生互斥锁；改成 `-DPJV_ENABLE_LOCKING=OFF` 后，同一个示例无需互斥锁即可运行。
 
 ```sh
 cmake -S . -B build-example -DPJV_BUILD_EXAMPLE=ON -DPJV_BUILD_TESTS=ON -DPJV_ENABLE_LOCKING=ON
@@ -60,7 +60,16 @@ cmake --build build-example --config Release --target pjv_demo
 cmake -E chdir build-example ctest -C Release -R "^pjv[.]demo$" -V
 ```
 
-预期依次输出 `profile = normal` 和 `reopened profile = eco`。在 Windows 或 POSIX 本机构建中，开启 `PJV_BUILD_TESTS` 和 `PJV_ENABLE_LOCKING` 会注册独立的原生并发用例 `pjv.sync_native`，无需启用示例。单独验证并发：
+示例的参数定义集中在两处：[`settings.def`](examples/params/settings.def) 声明同一设置文件的两版参数；[`factory.def`](examples/params/factory.def) 用 `PJV_ROW_BYTES_NO_DEFAULT` 声明受限工厂文件中无默认值的密钥引用。`main` 按启动、产线配置、UI 设置、OTA、写入门槛和恢复出厂分段，在各场景直接展示 PJV API 和调用前的宿主判断。写入来源在 `write_sources` 中集中登记，通过枚举索引选择；示例仅在模拟的已认证产线会话中安装工厂文件的鉴权回调，普通会话不会因传入 `factory` 来源名而获得授权。实际接入应先由宿主认证调用者，再为其提供相应权限。
+
+| 场景 | 宿主做什么 | PJV 做什么 |
+| --- | --- | --- |
+| 产线配置 | 根据已认证角色授权；真实密钥由安全存储保管，BIN 只存非秘密的密钥引用。 | 对受限文件调用鉴权回调，校验引用的字节长度并保存。单凭来源名 `factory` 不能通过鉴权。 |
+| UI 设置 | 固定使用 `ui` 来源，检查静音模式与风速的组合规则。 | 校验单值范围，原子提交同文件写入，并按来源等级维护逐键门槛。 |
+| OTA | 校验固件并决定何时同步。示例用模拟角色和校验结果，不安装或验证真实固件。 | 检测默认值变化并同步默认层；默认风速由 2 变为 3，用户覆盖及门槛保留。 |
+| 恢复出厂 | 要求所有者在设备上确认；声明保留校准键，不对工厂文件执行恢复。 | 清除其余设置的显式值和门槛，恢复到当前默认层；保留校准值及其门槛。重新打开后，UI 可以再次设置风速。 |
+
+在 Windows 或 POSIX 本机构建中，开启 `PJV_BUILD_TESTS` 和 `PJV_ENABLE_LOCKING` 会注册独立的原生并发用例 `pjv.sync_native`，无需启用示例。单独验证并发：
 
 ```sh
 cmake --build build-example --config Release --target pjv_sync_tests
@@ -100,14 +109,14 @@ CMake 目标只向下游传递公开头的搜索路径，`#include "pjv.h"` 等�
 
 ### 日常读写
 
-以 [`machine.def`](examples/params/machine.def) 的整型连接超时为例。先[声明参数清单](USAGE.md#参数清单)，再通过 `PJV_KEY` 引用键；类型化接口仍使用 `double`：
+以 [`settings.def`](examples/params/settings.def) 的整型风速为例。先[声明参数清单](USAGE.md#参数清单)，再通过 `PJV_KEY` 引用键；类型化接口仍使用 `double`。以下只演示单键读写 API，产品 UI 同时更新风速和静音模式时使用示例中的批量写入：
 
 ```c
-const pjv_ref timeout = PJV_KEY(machine, client, connect_timeout_ms);
-double timeout_ms;
-pjv_status status = pjv_get_number(ctx, timeout, &timeout_ms);
-if (status == PJV_OK && timeout_ms > 1500) {
-    status = pjv_write_number(ctx, timeout, "runtime", 1500);
+const pjv_ref speed = PJV_KEY(settings_v1, fan, speed);
+double current_speed;
+pjv_status status = pjv_get_number(ctx, speed, &current_speed);
+if (status == PJV_OK && current_speed > 2) {
+    status = pjv_write_number(ctx, speed, "ui", 2);
 }
 ```
 

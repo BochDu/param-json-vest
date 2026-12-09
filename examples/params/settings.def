@@ -1,0 +1,18 @@
+#define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(settings_v1)
+PJV_SCHEMA(
+    (.name = "settings", .path = "settings." PJV_SNAPSHOT_EXTENSION, .default_id = "air-v1"),
+    PJV_ROW_BOOL(fan, quiet_mode, false)
+    PJV_ROW_INTEGER(fan, speed, 2, PJV_BOUNDS(1, 5))
+    PJV_ROW_INTEGER(sensor, offset, 0, PJV_BOUNDS(-20, 20))
+)
+#undef PJV_SCHEMA_SYMBOL
+
+#define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(settings_v2)
+PJV_SCHEMA(
+    (.name = "settings", .path = "settings." PJV_SNAPSHOT_EXTENSION, .default_id = "air-v2"),
+    PJV_ROW_BOOL(fan, auto_resume, true)
+    PJV_ROW_BOOL(fan, quiet_mode, false)
+    PJV_ROW_INTEGER(fan, speed, 3, PJV_BOUNDS(1, 5))
+    PJV_ROW_INTEGER(sensor, offset, 0, PJV_BOUNDS(-20, 20))
+)
+#undef PJV_SCHEMA_SYMBOL

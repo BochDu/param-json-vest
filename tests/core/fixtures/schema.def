@@ -3,6 +3,7 @@ PJV_SCHEMA(
     (.path = "named." PJV_SNAPSHOT_EXTENSION, .name = "settings", .default_id = "schema-v1"),
     PJV_ROW_BOOL(control, enabled, true)
     PJV_ROW_INTEGER(control, level, 3, PJV_BOUNDS(1, 5))
+    PJV_ROW_BYTES_NO_DEFAULT(control, payload, 4)
 )
 #undef PJV_SCHEMA_SYMBOL
 
