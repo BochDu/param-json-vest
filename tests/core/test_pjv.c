@@ -2,7 +2,7 @@
  * @file test_pjv.c
  * @brief Test the parameter API, write rules, value constraints, and snapshot handling.
  */
-#include "pjv_schema.h"
+#include "pjv.h"
 #include "test_check.h"
 
 #if PJV_HOST_CONVERTER
@@ -24,26 +24,33 @@ static const pjv_key TITLE = {"audio", "title"};
 static const pjv_key DIAL = {"audio", "dial"};
 static const pjv_key SERIAL = {"device", "serial"};
 
-static const pjv_param app_params[] = {PJV_PARAM_NUMBER(audio, volume, 5, PJV_BOUNDS(0, 10)),
-                                       PJV_PARAM_STRING(audio, title, "built-in"),
-                                       PJV_PARAM_NUMBER(audio, dial, 0.2, NULL),
-                                       {.key = {"screen.v1", "volume"},
-                                        .type = PJV_BOOL,
-                                        .default_value = {PJV_BOOL, {.boolean = true}}},
-                                       {.key = {"audio", "unset"}, .type = PJV_STRING}};
-static const pjv_param factory_params[] = {PJV_PARAM_STRING(device, serial, "unprovisioned"),
-                                           PJV_PARAM_BOOL(device, enabled, false)};
+static const pjv_param app_params[] = {
+    {.key = {"audio", "volume"},
+     .type = PJV_NUMBER,
+     .default_value = {PJV_NUMBER, {.number = 5}},
+     .bounds = &(const pjv_bounds){.min = 0, .max = 10}},
+    {.key = {"audio", "title"},
+     .type = PJV_STRING,
+     .default_value = {PJV_STRING, {.string = "built-in"}}},
+    {.key = {"audio", "dial"}, .type = PJV_NUMBER, .default_value = {PJV_NUMBER, {.number = 0.2}}},
+    {.key = {"screen.v1", "volume"}, .type = PJV_BOOL, .default_value = {PJV_BOOL, {.boolean = true}}},
+    {.key = {"audio", "unset"}, .type = PJV_STRING}};
+static const pjv_param factory_params[] = {
+    {.key = {"device", "serial"},
+     .type = PJV_STRING,
+     .default_value = {PJV_STRING, {.string = "unprovisioned"}}},
+    {.key = {"device", "enabled"}, .type = PJV_BOOL, .default_value = {PJV_BOOL, {.boolean = false}}}};
 static const pjv_file_config files[] = {{.path = APP,
                                          .default_id = "app-defaults-a",
                                          .params = app_params,
-                                         .param_count = PJV_ARRAY_COUNT(app_params)},
+                                         .param_count = COUNT(app_params)},
                                         {.path = FACTORY,
                                          .restricted_write = true,
                                          .default_id = "factory-defaults-a",
                                          .params = factory_params,
-                                         .param_count = PJV_ARRAY_COUNT(factory_params)}};
-static const pjv_source sources[] = {PJV_SOURCE_INIT(worker, 0), PJV_SOURCE_INIT(service, 5),
-                                     PJV_SOURCE_INIT(admin, 9)};
+                                         .param_count = COUNT(factory_params)}};
+static const pjv_source sources[] = {
+    {.name = "worker", .level = 0}, {.name = "service", .level = 5}, {.name = "admin", .level = 9}};
 
 typedef struct {
   char* data[2];
@@ -730,7 +737,11 @@ static void test_bounds_config(void) {
 
 static void test_integer_constraints(void) {
   store db = {0};
-  const pjv_param integer = PJV_PARAM_INTEGER(audio, volume, 2, PJV_BOUNDS(-3, 3));
+  const pjv_param integer = {.key = VOLUME,
+                             .type = PJV_NUMBER,
+                             .default_value = {PJV_NUMBER, {.number = 2}},
+                             .bounds = &(const pjv_bounds){.min = -3, .max = 3},
+                             .integer_only = true};
   pjv_param param = integer;
   pjv_file_config file = files[0];
   file.params = &param;
@@ -771,7 +782,10 @@ static void test_integer_precision_range(void) {
   static const double limit = 9007199254740992.0;
   static const double outside = 9007199254740994.0;
   store db = {0};
-  pjv_param param = PJV_PARAM_INTEGER(audio, volume, 0, PJV_NO_BOUNDS);
+  pjv_param param = {.key = VOLUME,
+                     .type = PJV_NUMBER,
+                     .default_value = {PJV_NUMBER, {.number = 0}},
+                     .integer_only = true};
   pjv_file_config file = files[0];
   file.params = &param;
   file.param_count = 1;
@@ -802,18 +816,19 @@ static void test_integer_precision_range(void) {
   dispose(&db);
 }
 
-#define PJV_SCHEMA_EMIT PJV_SCHEMA_DEFINE
-#define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(integer_constraints)
-PJV_SCHEMA((.path = APP, .default_id = "integer-defaults"),
-           PJV_ROW_NUMBER(audio, dial, 0.2, PJV_NO_BOUNDS)
-               PJV_ROW_INTEGER(audio, volume, 5, PJV_BOUNDS(-5, 10)))
-#undef PJV_SCHEMA_SYMBOL
-#undef PJV_SCHEMA_EMIT
-
 static void test_integer_constraint_batch(void) {
+  const pjv_param params[] = {
+      {.key = DIAL, .type = PJV_NUMBER, .default_value = {PJV_NUMBER, {.number = 0.2}}},
+      {.key = VOLUME,
+       .type = PJV_NUMBER,
+       .default_value = {PJV_NUMBER, {.number = 5}},
+       .bounds = &(const pjv_bounds){.min = -5, .max = 10},
+       .integer_only = true}};
+  const pjv_file_config file = {
+      .path = APP, .default_id = "integer-defaults", .params = params, .param_count = COUNT(params)};
   store db = {0};
   pjv_config cfg = config_for(&db, 1);
-  cfg.file_list.ptr = &PJV_SCHEMA_FILE(integer_constraints);
+  cfg.file_list.ptr = &file;
   pjv* ctx = open_config(&cfg);
   pjv_entry batch[] = {{{APP, DIAL}, pjv_value_number(0.25)},
                        {{APP, VOLUME}, pjv_value_number(3.5)}};
@@ -928,9 +943,11 @@ static void test_defaults_changed(void) {
 
 static void test_snapshot_layers(void) {
   store db = {0};
-  pjv_param params[] = {PJV_PARAM_NUMBER(g, a, 1, PJV_NO_BOUNDS),
-                        PJV_PARAM_NUMBER(g, b, 2, PJV_NO_BOUNDS), PJV_PARAM_STRING(next, label, ""),
-                        PJV_PARAM_NUMBER(next, added, 3, PJV_NO_BOUNDS)};
+  pjv_param params[] = {
+      {.key = {"g", "a"}, .type = PJV_NUMBER, .default_value = {PJV_NUMBER, {.number = 1}}},
+      {.key = {"g", "b"}, .type = PJV_NUMBER, .default_value = {PJV_NUMBER, {.number = 2}}},
+      {.key = {"next", "label"}, .type = PJV_STRING, .default_value = {PJV_STRING, {.string = ""}}},
+      {.key = {"next", "added"}, .type = PJV_NUMBER, .default_value = {PJV_NUMBER, {.number = 3}}}};
   const pjv_key a = params[0].key, b = params[1].key;
   const pjv_key label = params[2].key, added = params[3].key;
   pjv_file_config file = files[0];
@@ -1009,7 +1026,7 @@ static void test_snapshot_integer_schema_change(void) {
   for (size_t i = 0; i < COUNT(invalid); ++i) {
     store db = {0};
     pjv_param param = app_params[0];
-    param.bounds = PJV_NO_BOUNDS;
+    param.bounds = NULL;
     param.default_value.as.number = invalid[i].explicit ? 5 : invalid[i].value;
     pjv_file_config file = files[0];
     file.params = &param;
@@ -1054,7 +1071,7 @@ static void test_snapshot_schema_validation(void) {
     store db = {0};
     pjv_param param = app_params[0];
     param.type = saved.type;
-    param.bounds = PJV_NO_BOUNDS;
+    param.bounds = NULL;
     param.default_value = !cases[i].explicit         ? saved
                           : saved.type == PJV_NUMBER ? pjv_value_number(5)
                                                      : (pjv_value){0};
@@ -1316,14 +1333,6 @@ static const uint8_t default8[8] = {0, 0xff, 0, 0x12};
 static const uint8_t default16[16] = {[15] = 0xfe};
 static const uint8_t default45[45] = {[44] = 0x81};
 
-#define PJV_SCHEMA_EMIT PJV_SCHEMA_DEFINE
-#define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(fixed_bytes)
-PJV_SCHEMA((.path = APP, .default_id = "fixed-bytes"),
-           PJV_ROW_BYTES(device, blob16, 16, default16) PJV_ROW_BYTES(device, blob45, 45, default45)
-               PJV_ROW_BYTES(device, blob8, 8, default8))
-#undef PJV_SCHEMA_SYMBOL
-#undef PJV_SCHEMA_EMIT
-
 static void bytes_are(const pjv* ctx, pjv_ref ref, const uint8_t* expected, size_t length) {
   uint8_t actual[sizeof(default45)];
   size_t size;
@@ -1332,7 +1341,23 @@ static void bytes_are(const pjv* ctx, pjv_ref ref, const uint8_t* expected, size
 }
 
 static void test_fixed_bytes(void) {
-  const pjv_file_config schema = PJV_SCHEMA_FILE(fixed_bytes);
+  const pjv_param fixed_params[] = {
+      {.key = {"device", "blob16"},
+       .type = PJV_BYTES,
+       .default_value = {PJV_BYTES, {.bytes = {default16, sizeof(default16)}}},
+       .bytes_length = sizeof(default16)},
+      {.key = {"device", "blob45"},
+       .type = PJV_BYTES,
+       .default_value = {PJV_BYTES, {.bytes = {default45, sizeof(default45)}}},
+       .bytes_length = sizeof(default45)},
+      {.key = {"device", "blob8"},
+       .type = PJV_BYTES,
+       .default_value = {PJV_BYTES, {.bytes = {default8, sizeof(default8)}}},
+       .bytes_length = sizeof(default8)}};
+  const pjv_file_config schema = {.path = APP,
+                                  .default_id = "fixed-bytes",
+                                  .params = fixed_params,
+                                  .param_count = COUNT(fixed_params)};
   const pjv_ref ref8 = {APP, {"device", "blob8"}};
   const pjv_ref ref16 = {APP, {"device", "blob16"}};
   const pjv_ref ref45 = {APP, {"device", "blob45"}};
@@ -1486,7 +1511,7 @@ static void test_device_conversion(void) {
   pjv_close(ctx);
 
   pjv_param param = app_params[0];
-  param.bounds = PJV_BOUNDS(0, 7);
+  param.bounds = &(const pjv_bounds){.min = 0, .max = 7};
   pjv_file_config target = files[0];
   target.params = &param;
   target.param_count = 1;

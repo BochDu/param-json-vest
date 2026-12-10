@@ -1,8 +1,0 @@
-#define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(factory)
-PJV_SCHEMA(
-    (.name = "factory", .path = "factory." PJV_SNAPSHOT_EXTENSION,
-     .default_id = "factory-v1", .restricted_write = true),
-    /* Non-secret reference to a provisioned key, not its key material. */
-    PJV_ROW_BYTES_NO_DEFAULT(identity, key_id, 4)
-)
-#undef PJV_SCHEMA_SYMBOL

@@ -1,0 +1,29 @@
+# Both versions refer to the same logical file and BIN path. Register only one at a time.
+[schemas.settings_v1]
+name = "settings"
+path_stem = "settings"
+default_id = "air-v1"
+
+# 中文: 记录用户选择的风扇静音模式；true 表示启用，false 表示关闭，v1 内置默认关闭。
+# English: Stores the user's fan quiet-mode setting. True enables quiet mode, false disables it, and the built-in v1 default is false.
+[schemas.settings_v1.groups.fan.quiet_mode]
+type = "bool"
+default = false
+
+# 中文: 设置风扇档位，不表示转速；只允许 1 到 5 的整数，v1 内置默认是 2 档，用户显式设置优先于默认值。
+# English: Selects a fan level, not a rotational speed. Only integer levels 1 through 5 are valid; v1 defaults to level 2, and an explicit user setting takes precedence.
+[schemas.settings_v1.groups.fan.speed]
+type = "number"
+integer_only = true
+default = 2
+minimum = 1
+maximum = 5
+
+# 中文: 保存产线传感器校准的偏移量；示例未指定物理单位，只允许 -20 到 20 的整数，v1 内置默认 0 表示没有偏移。
+# English: Stores the factory sensor calibration offset. The demo assigns no physical unit; it accepts integers from -20 to 20, and v1 defaults to 0 (no offset).
+[schemas.settings_v1.groups.sensor.offset]
+type = "number"
+integer_only = true
+default = 0
+minimum = -20
+maximum = 20

@@ -8,11 +8,13 @@
 #include <time.h>
 
 #include "../core/test_allocator.h"
-#include "pjv_schema.h"
+#include "pjv.h"
 #include "test_check.h"
 
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
 static const char file_name[] = "parameters";
-static const pjv_source source = PJV_SOURCE_INIT(benchmark, 5);
+static const pjv_source source = {.name = "benchmark", .level = 5};
 
 static size_t live_bytes, peak_bytes, allocation_count;
 
@@ -244,12 +246,12 @@ static void benchmark(const scenario* spec, fixture* f, const char* name, operat
     iterations *= 2;
   }
   double elapsed[7];
-  for (size_t i = 0; i < PJV_ARRAY_COUNT(elapsed); ++i) {
+  for (size_t i = 0; i < COUNT(elapsed); ++i) {
     elapsed[i] = sample(f, op, items, iterations) / (double)iterations;
   }
-  qsort(elapsed, PJV_ARRAY_COUNT(elapsed), sizeof(*elapsed), compare_times);
+  qsort(elapsed, COUNT(elapsed), sizeof(*elapsed), compare_times);
   printf("%s,%zu,%s,%zu,%zu,%.2f\n", spec->name, spec->count, name, items, iterations,
-         elapsed[PJV_ARRAY_COUNT(elapsed) / 2]);
+         elapsed[COUNT(elapsed) / 2]);
 }
 
 static void seed(fixture* f, size_t count) {
@@ -279,12 +281,12 @@ static void benchmark_commit(const scenario* spec, fixture* f, const char* name,
       iterations *= 2;
     }
     double elapsed[7];
-    for (size_t i = 0; i < PJV_ARRAY_COUNT(elapsed); ++i) {
+    for (size_t i = 0; i < COUNT(elapsed); ++i) {
       elapsed[i] = sample(f, WRITE_CHANGED, items, iterations) / (double)iterations;
     }
-    qsort(elapsed, PJV_ARRAY_COUNT(elapsed), sizeof(*elapsed), compare_times);
+    qsort(elapsed, COUNT(elapsed), sizeof(*elapsed), compare_times);
     printf("%s,%zu,%s,%zu,%zu,%.2f,%zu,%zu,%zu\n", spec->name, spec->count, name, items, iterations,
-           elapsed[PJV_ARRAY_COUNT(elapsed) / 2], peak, allocations, bytes);
+           elapsed[COUNT(elapsed) / 2], peak, allocations, bytes);
   }
 }
 
@@ -310,7 +312,7 @@ static void run_scenario(const scenario* spec, bool smoke, bool commit_only) {
     strcpy(keys[i].query_group, groups[group]);
     strcpy(keys[i].query_key, keys[i].key);
     f.queries[i] = (pjv_key){keys[i].query_group, keys[i].query_key};
-    pjv_type type = spec->mix == MIXED     ? mixed_types[i % PJV_ARRAY_COUNT(mixed_types)]
+    pjv_type type = spec->mix == MIXED     ? mixed_types[i % COUNT(mixed_types)]
                     : spec->mix == NUMERIC ? PJV_NUMBER
                                            : PJV_STRING;
     params[spec->reverse ? count - 1 - i : i] =
@@ -403,7 +405,7 @@ int main(int argc, char** argv) {
                        "peak_library_heap_bytes,allocation_count,snapshot_bytes_max"
                      : "scenario,parameters,operation,items,iterations,median_ns_per_call");
   }
-  for (size_t i = 0; i < PJV_ARRAY_COUNT(scenarios); ++i) {
+  for (size_t i = 0; i < COUNT(scenarios); ++i) {
     if (!selected || !strcmp(selected, scenarios[i].name)) {
       run_scenario(&scenarios[i], smoke, commit_only);
       if (selected) {

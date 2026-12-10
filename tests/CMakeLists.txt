@@ -17,7 +17,7 @@ function(pjv_add_test name label)
     set_tests_properties("pjv.${name}" PROPERTIES LABELS "${label}" TIMEOUT 60)
 endfunction()
 
-# Core behavior, portability, and schema validation
+# Core behavior and portability
 set(pjv_behavior_groups api validation updates snapshots binary)
 
 add_executable(pjv_tests core/test_pjv.c)
@@ -32,27 +32,6 @@ pjv_use_allocator(pjv_portability_tests_lib "${CMAKE_CURRENT_SOURCE_DIR}/core/te
 add_executable(pjv_portability_tests core/test_portability.c)
 target_link_libraries(pjv_portability_tests PRIVATE pjv_portability_tests_lib)
 pjv_add_test(portability core pjv_portability_tests)
-
-add_executable(pjv_schema_tests core/test_schema.c core/test_schema_def.c)
-target_link_libraries(pjv_schema_tests PRIVATE pjv::pjv)
-pjv_add_test(schema core pjv_schema_tests)
-
-add_library(pjv_schema_unknown_key OBJECT EXCLUDE_FROM_ALL core/test_schema.c)
-target_link_libraries(pjv_schema_unknown_key PRIVATE pjv::pjv)
-target_compile_definitions(pjv_schema_unknown_key PRIVATE PJV_TEST_UNKNOWN_KEY=1)
-pjv_add_test(schema_unknown_key core "${CMAKE_COMMAND}"
-    "-DPJV_BUILD_DIR=${CMAKE_BINARY_DIR}"
-    "-DPJV_CONFIG=$<CONFIG>"
-    "-DPJV_TARGET=pjv_schema_unknown_key"
-    "-DPJV_EXPECTED_ERROR=pjv_schema_index_pjv_schema_file_test_schema__control__no_such_schema_row"
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/core/test_compile_failure.cmake"
-)
-set_tests_properties(pjv.schema_unknown_key PROPERTIES RUN_SERIAL TRUE)
-
-# Maintenance tools
-pjv_add_test(parson_port tools "${CMAKE_COMMAND}"
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_parson_port.cmake"
-)
 
 # Integration tests
 if(NOT CMAKE_CROSSCOMPILING)
@@ -74,14 +53,13 @@ if(NOT CMAKE_CROSSCOMPILING)
         endif()
     endforeach()
     set(pjv_downstream_config "$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>")
-    foreach(features IN ITEMS OFF ON)
-        string(TOLOWER "${features}" mode)
+    foreach(mode IN ITEMS off on legacy)
         pjv_add_test("downstream.${mode}" integration "${CMAKE_CTEST_COMMAND}"
             -C "${pjv_downstream_config}"
             --build-and-test "${CMAKE_CURRENT_SOURCE_DIR}/integration/downstream"
                 "${CMAKE_CURRENT_BINARY_DIR}/downstream-${mode}"
             ${pjv_downstream_generator}
-            --build-options ${pjv_downstream_options} "-DPJV_DOWNSTREAM_FEATURES=${features}"
+            --build-options ${pjv_downstream_options} "-DPJV_DOWNSTREAM_MODE=${mode}"
                 "-DPJV_TEST_REQUIRE_CXX=${PJV_TEST_REQUIRE_CXX}"
             --test-command "${CMAKE_CTEST_COMMAND}" -C "${pjv_downstream_config}" --output-on-failure
         )

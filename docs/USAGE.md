@@ -1,6 +1,6 @@
 # 参数库使用说明
 
-本文说明接入配置、参数读写、存储提交和快照转换的行为；构建与快速开始见 [`README.md`](README.md)。
+本文说明接入配置、参数读写、存储提交和快照转换的行为；构建与快速开始见 [`README.md`](../README.md)。
 
 ## 移植契约速查
 
@@ -10,7 +10,7 @@
 
 ## 接入配置
 
-[`pjv_config`](include/pjv.h) 由调用方持有，配置及其引用的数据在整个句柄生命周期内须保持有效且不变。
+[`pjv_config`](../pjv/pjv.h) 由调用方持有，配置及其引用的数据在整个句柄生命周期内须保持有效且不变。
 
 | 配置项 | 用途 |
 | --- | --- |
@@ -21,61 +21,30 @@
 
 ## 参数清单
 
-`.def` 清单同时生成参数表和编译期键索引。每个 `PJV_SCHEMA` 至少包含一行，按组名、键名排序，行间不加逗号；`.params` 和 `.param_count` 由宏填充。下面是 [`settings.def`](examples/params/settings.def) 的第一版：
+参数定义见 [TOML 规则](PJV_TOML_RULE.md)和 [TOML 示例](../examples/params/settings_v1.toml)。维护参数时使用[修改工具](../pjv_tool/toml/pjv-toml-edit/SKILL.md)、[检查工具](../pjv_tool/toml/pjv-toml-check/SKILL.md)或[生成工具](../pjv_tool/toml/pjv-toml-generate/SKILL.md)。
 
-```c
-#define PJV_SCHEMA_SYMBOL PJV_SCHEMA_FILE(settings_v1)
-PJV_SCHEMA(
-    (.name = "settings", .path = "settings." PJV_SNAPSHOT_EXTENSION, .default_id = "air-v1"),
-    PJV_ROW_BOOL(fan, quiet_mode, false)
-    PJV_ROW_INTEGER(fan, speed, 2, PJV_BOUNDS(1, 5))
-    PJV_ROW_INTEGER(sensor, offset, 0, PJV_BOUNDS(-20, 20))
-)
-#undef PJV_SCHEMA_SYMBOL
-```
+固件只需将生成的 `.c` 编译一次，并在使用处包含对应的 `.h`；构建不需要 Python 或 TOML 解析器。提交 TOML 和生成文件。注册文件配置和获取参数引用的用法见 [`examples/demo.c`](../examples/demo.c)。如果运行时需要设置快照路径，请在 TOML 中配置稳定的 `name`，再修改文件配置副本中的 `.path`。
 
-在使用清单的源文件中声明它：
-
-```c
-#include "pjv_schema.h"
-#define PJV_SCHEMA_EMIT PJV_SCHEMA_DECLARE
-#include "params/settings.def"
-#undef PJV_SCHEMA_EMIT
-```
-
-再在恰好一个 `.c` 文件中定义它（声明和定义可放在同一个 `.c`）：
-
-```c
-#include "pjv_schema.h"
-#define PJV_SCHEMA_EMIT PJV_SCHEMA_DEFINE
-#include "params/settings.def"
-#undef PJV_SCHEMA_EMIT
-```
-
-将 `PJV_SCHEMA_FILE(settings_v1)` 加入应用的文件配置表，在调用处用 `PJV_KEY(settings_v1, fan, speed)` 获取 `pjv_ref`。`settings_v1` 是 C 符号的短名，不是快照路径；键引用优先使用 `.name`，未配置则使用 `.path`。同一清单可以声明同一逻辑文件的多个版本，但一个句柄只能注册其中一版；示例关闭句柄后才切换到 `settings_v2`。若路径在运行时设置，请在清单中指定稳定的 `.name`，再为配置表中的副本设置 `.path`。完整接入见 [`examples/demo.c`](examples/demo.c)。
-
-声明和定义必须展开完全相同的清单行与顺序：`PJV_KEY` 用声明时生成的索引引用定义中的参数表，不要按编译单元条件增删行。
+也可仅用 `pjv.h` 手写静态参数表。
 
 ### 参数类型与校验
 
-| 类型 | 调用方传递的值 | 约束 |
+| TOML `type` | C 枚举 | 调用方传递的值与约束 |
 | --- | --- | --- |
-| `PJV_BOOL` | `bool` | 不接受用数值代替布尔值。 |
-| `PJV_NUMBER` | `double` | 必须有限；可通过 `PJV_BOUNDS(min, max)` 设闭区间，`PJV_NO_BOUNDS` 表示不另设业务范围。 |
-| `PJV_STRING` | NUL 结尾的 UTF-8 字符串 | 可为空串，不支持内嵌 NUL。 |
-| `PJV_BYTES` | `pjv_bytes`（字节指针和长度） | 每个参数指定固定长度，范围为 1 到 `PJV_MAX_BYTES_LENGTH`（65,535）字节；实际可保存的大小受快照格式和平台资源限制。保留所有字节，包括 NUL 和前导零。 |
+| `bool` | `PJV_BOOL` | `bool`；不接受用数值代替布尔值。 |
+| `number` | `PJV_NUMBER` | `double`；必须有限。`minimum` 和 `maximum` 一起设置表示闭区间，两者均省略则不限定范围。 |
+| `string` | `PJV_STRING` | NUL 结尾的 UTF-8 字符串；可为空串，不支持内嵌 NUL。 |
+| `bytes` | `PJV_BYTES` | `pjv_bytes`（字节指针和长度）；`length` 指定 1 到 `PJV_MAX_BYTES_LENGTH`（65,535）字节，保留所有字节，包括 NUL 和前导零。 |
 
-普通数值用 `PJV_ROW_NUMBER`，需要整数约束时用 `PJV_ROW_INTEGER`（手写表用 `PJV_PARAM_INTEGER`）。两者都是 `PJV_NUMBER`，用同一套数值读写接口；整数约束作用于 `double` 值。`3` 与 `3.0` 等价，`3.5` 会校验失败，不会被截断。
+整数不是独立类型：为 `number` 设置 `integer_only = true`，C 类型仍为 `PJV_NUMBER`，用同一套数值读写接口。`3` 与 `3.0` 等价，`3.5` 会校验失败，不会被截断。整数约束只接受 −2⁵³ 到 +2⁵³（含端点）的整数，内置默认值、新写入和快照中的默认值及显式值都要通过这项校验。库校验的是转换后的 `double`，不能检测转换前已经发生的舍入。普通 `number` 不受此区间限制。
 
-`PJV_ROW_INTEGER` 只接受从 −9,007,199,254,740,992 到 +9,007,199,254,740,992（即 −2⁵³ 到 +2⁵³，含端点）的整数。这个区间内的每个整数都能用 binary64 `double` 精确表示。内置默认值、新写入和快照中的默认值及显式值都要通过这项校验；`PJV_BOUNDS` 可以进一步缩小区间，`PJV_NO_BOUNDS` 不会取消这项限制。库校验的是转换后的 `double`，不能检测转换前已经发生的舍入。普通 `PJV_ROW_NUMBER` 不受此区间限制。
-
-有默认值时，在 `.def` 中用 `PJV_ROW_BYTES(device, vendor_data, 45, vendor_default)` 声明固定 45 字节，并在展开定义前定义默认数组（例如 `static const uint8_t vendor_default[45] = {0};`）。无默认值时，用 `PJV_ROW_BYTES_NO_DEFAULT(identity, key_id, 4)`，见 [`factory.def`](examples/params/factory.def)；在没有保存值也没有默认值时，读取返回 `PJV_NO_VALUE`。手写表可分别用 `PJV_PARAM_BYTES` 和 `PJV_PARAM_BYTES_NO_DEFAULT`。长度单位是字节，不是位。默认数组和写入值必须刚好符合声明长度，不补零、不截断。
+字节默认值用 `default = [0x00, 0xff]` 这样的整数数组表示，元素数量必须刚好等于 `length`，不补零、不截断。没有默认值时省略 `default`，见 [`factory.toml`](../examples/params/factory.toml)；在没有保存值也没有默认值时，读取返回 `PJV_NO_VALUE`。
 
 `pjv_get_bytes(ctx, ref, buffer, capacity, &size)` 把原始字节读入调用方的 `uint8_t` 缓冲区；可以按参数的固定长度准备容量。写入时用 `pjv_write_bytes(ctx, ref, source, value)` 按值传入 `pjv_bytes`，批量写入用 `pjv_value_bytes(value)` 构造条目。实际字节可用 `0xNN` 初始化，例如 `const uint8_t data[] = {0x00, 0xff};`，再用 `pjv_bytes value = { .data = data, .length = sizeof(data) };`。这是两个原始字节，不是字符串 `"0x00ff"`。
 
 加载快照时，参数声明或保存的值涉及字节类型，就会按该键的参数声明校验类型和长度（若该键存在于参数表）。校验失败时，`pjv_open` 返回 `PJV_FORMAT_ERROR`，不改写快照。
 
-手写参数表可省略 `.default_value`，此时为 `PJV_NONE`；它只表示无默认值，不是可写入的参数类型，不能作为参数值保存。内置默认值若存在，须匹配参数的类型和约束，否则 `pjv_open` 在读取快照前返回 `PJV_INVALID_ARGUMENT`。
+TOML 中只有 `bytes` 可以省略 `default`；`bool`、`number`、`string` 必须显式填写。手写 C 参数表不受此生成规则约束，仍可省略 `.default_value`。`PJV_NONE` 只表示无默认值，不能作为参数的 `type` 或写入的值。内置默认值若存在，须匹配参数的类型和约束，否则 `pjv_open` 在读取快照前返回 `PJV_INVALID_ARGUMENT`。
 
 快照中有整数约束的参数必须符合声明的类型、整数和范围约束，否则 `pjv_open` 返回 `PJV_FORMAT_ERROR`，不改写快照。对于不涉及字节类型、也没有整数约束的值，加载时检查快照格式，不按参数表重新校验类型和业务范围。
 
@@ -133,7 +102,7 @@ UUID 在检测时内部计算，不写入快照；库只返回是否变化，日
 - **`PJV_ENABLE_LOCKING=0`（默认）**：忽略 `pjv_config.mutex`，不执行任何互斥回调。多线程共享同一实例时，应用须自行串行化所有调用，包括读取；使用借用数据时也要持续保护它。
 - **`PJV_ENABLE_LOCKING=1`**：在打开前初始化应用自己的互斥锁，在 `pjv_config.mutex` 中提供 `user`、`lock` 和 `unlock`。两个回调均为空时，该实例不加锁；只提供其中一个，`pjv_open` 返回 `PJV_INVALID_ARGUMENT`。`lock` 必须阻塞到拿到锁，两个回调都必须成功，并提供线程间内存同步。
 
-Windows 和 POSIX 的接入示例见 [`examples/demo.c`](examples/demo.c)，构建命令见[快速开始](README.md#快速开始)。RTOS 应用可接入自己的互斥锁；设备库不依赖平台线程库。
+Windows 和 POSIX 的接入示例见 [`examples/demo.c`](../examples/demo.c)，构建命令见[快速开始](../README.md#快速开始)。RTOS 应用可接入自己的互斥锁；设备库不依赖平台线程库。
 
 - **锁的范围**：一次操作只持锁一次，覆盖鉴权、存储和成功后的状态更新。先读再写是两次独立调用，不是原子操作。不要在调用前预先持有配置中的互斥锁；回调不能重入同一实例，也不能等待其他线程调用该实例。跨多个实例共享的后端资源需要后端自行同步。
 - **类型化读取**：`pjv_get_string` 和 `pjv_get_bytes` 始终复制到调用方提供的缓冲区；配置内部锁时在锁内完成。容量和返回大小均以字节计，字符串包含末尾 NUL。容量不足时返回 `PJV_BUFFER_TOO_SMALL`，报告所需大小且不修改缓冲区；其他错误既不修改大小也不修改缓冲区。可传 `NULL, 0` 探测容量，下一次读取时值可能已变。
@@ -149,7 +118,7 @@ Windows 和 POSIX 的接入示例见 [`examples/demo.c`](examples/demo.c)，构�
 
 ## 存储回调与提交
 
-应用通过 [`pjv_storage`](include/pjv.h) 传入回调，库不直接访问文件系统。存储始终使用 `.path`，而不是逻辑名 `.name`。长度统一按字节计。
+应用通过 [`pjv_storage`](../pjv/pjv.h) 传入回调，库不直接访问文件系统。存储始终使用 `.path`，而不是逻辑名 `.name`。长度统一按字节计。
 
 | 回调 | 接入契约 |
 | --- | --- |
@@ -190,15 +159,15 @@ BIN 采用小端格式，校验版本、CRC32 和内部记录边界；CRC32 用�
 
 ### 设备端内存接口
 
-1. 按[编译期配置](README.md#编译期配置)将 CMake 选项 `PJV_ENABLE_SNAPSHOT_CONVERSION` 设为 `ON` 并重新构建。链接 `pjv::pjv` 的 CMake 应用会继承 `include/convert/` 头文件搜索路径；手动构建见[移植说明](README.md#目录与移植)。
-2. 包含 [`pjv_snapshot_convert.h`](include/convert/pjv_snapshot_convert.h)，调用 `pjv_snapshot_convert(source, target, input, input_size, &output, &output_size)`。源格式和目标格式分别用 `PJV_SNAPSHOT_JSON` 或 `PJV_SNAPSHOT_BIN` 指定；输入是一份完整快照的内存缓冲区。
+1. 按[编译期配置](../README.md#编译期配置)将 CMake 选项 `PJV_ENABLE_SNAPSHOT_CONVERSION` 设为 `ON` 并重新构建。链接 `pjv::pjv` 的 CMake 应用会继承 `pjv/convert/` 头文件搜索路径；手动构建见[移植说明](../README.md#目录与移植)。
+2. 包含 [`pjv_snapshot_convert.h`](../pjv/convert/pjv_snapshot_convert.h)，调用 `pjv_snapshot_convert(source, target, input, input_size, &output, &output_size)`。源格式和目标格式分别用 `PJV_SNAPSHOT_JSON` 或 `PJV_SNAPSHOT_BIN` 指定；输入是一份完整快照的内存缓冲区。
 3. 成功后用 `pjv_snapshot_convert_free(output)` 释放结果，不要直接调用 `free()`。失败时，`output` 和 `output_size` 保持不变。
 
 JSON 输入不要求末尾 NUL；JSON 输出带末尾 NUL，长度不计终止符。转换不读写存储；`pjv_open` 仍只加载 BIN。转换需要临时状态和缓冲区，资源受限的设备可保持默认关闭。
 
 ### 主机命令行工具
 
-`pjv_convert` 与设备内存接口共用 C 编解码实现。直接传入 `.json` 或 `.bin` 路径，可选传入输出路径，见[主机端快照转换](README.md#主机端快照转换)。输入文件必须是一份完整快照，不能是整块 Flash、固件镜像或带外层存储头的备份。输出路径必须不存在，以工具成功退出为准。
+`pjv_convert` 与设备内存接口共用 C 编解码实现。直接传入 `.json` 或 `.bin` 路径，可选传入输出路径，见[主机端快照转换](../README.md#主机端快照转换)。输入文件必须是一份完整快照，不能是整块 Flash、固件镜像或带外层存储头的备份。输出路径必须不存在，以工具成功退出为准。
 
 ### 共用的格式和校验规则
 
@@ -211,7 +180,7 @@ JSON 输入不要求末尾 NUL；JSON 输出带末尾 NUL，长度不计终止�
 
 ## 运行性能基准
 
-[`pjv_bench`](tests/benchmarks/bench_pjv.c) 使用合成参数和内存存储回调，输出各项操作的耗时中位数，不包含真实存储 I/O。以下用单配置生成器运行 16 参数场景：
+[`pjv_bench`](../tests/benchmarks/bench_pjv.c) 使用合成参数和内存存储回调，输出各项操作的耗时中位数，不包含真实存储 I/O。以下用单配置生成器运行 16 参数场景：
 
 ```sh
 cmake -S . -B build-bench -DCMAKE_BUILD_TYPE=Release -DPJV_BUILD_TESTS=OFF -DPJV_BUILD_BENCHMARKS=ON

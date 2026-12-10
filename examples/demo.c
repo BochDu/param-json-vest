@@ -9,31 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "pjv_schema.h"
+#include "params/demo_params.h"
 
 /* 仅在启用原生互斥的构建中引入平台锁适配；否则示例仍按单线程运行。 */
 #ifdef PJV_DEMO_NATIVE_MUTEX
 #include "pjv_sync_native.h"
 #endif
 
-/* 第一遍展开 .def 清单：生成参数文件和键相关的声明。 */
-#define PJV_SCHEMA_EMIT PJV_SCHEMA_DECLARE
-#include "params/factory.def"
-#include "params/settings.def"
-#undef PJV_SCHEMA_EMIT
-
-/* 第二遍展开同一份清单：生成实际的参数表和文件配置定义。 */
-#define PJV_SCHEMA_EMIT PJV_SCHEMA_DEFINE
-#include "params/factory.def"
-#include "params/settings.def"
-#undef PJV_SCHEMA_EMIT
-
-/* 工厂文件保存定长的密钥引用，而非密钥本身。 */
-#define FACTORY_KEY_ID PJV_KEY(factory, identity, key_id)
-/* v1 和 v2 共用逻辑文件名，以下三个键也未改名，因此重开 v2 后仍可用这些引用。 */
-#define FAN_SPEED PJV_KEY(settings_v1, fan, speed)
-#define QUIET_MODE PJV_KEY(settings_v1, fan, quiet_mode)
-#define CALIBRATION PJV_KEY(settings_v1, sensor, offset)
+#define ARRAY_COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
 /* RAM 存储适配：回调只处理整份 BIN 的字节，不解析参数内容。 */
 
@@ -93,14 +76,14 @@ typedef enum { HOST_OWNER, HOST_FACTORY, HOST_UPDATER } host_role;
 enum { SOURCE_UI, SOURCE_FACTORY };
 
 static const pjv_source write_sources[] = {
-    [SOURCE_UI] = PJV_SOURCE_INIT(ui, 2),
-    [SOURCE_FACTORY] = PJV_SOURCE_INIT(factory, 10),
+    [SOURCE_UI] = {"ui", 2},
+    [SOURCE_FACTORY] = {"factory", 10},
 };
 
 /* 只给已认证的产线会话安装此回调；回调还要限制目标文件和写入来源。 */
 static bool authorize_factory_file(void* user, const char* file, const char* source) {
   (void)user;
-  return strcmp(file, PJV_SCHEMA_FILE(factory).name) == 0 &&
+  return strcmp(file, pjv_schema_file_factory.name) == 0 &&
          strcmp(source, write_sources[SOURCE_FACTORY].name) == 0;
 }
 
@@ -138,8 +121,8 @@ static void expect(const char* step, pjv_status actual, pjv_status expected) {
 int main(void) {
   /* 1. 首次启动 v1：登记普通设置文件和受限工厂文件。 */
   pjv_file_config files[FILE_COUNT] = {
-      [SETTINGS_SLOT] = PJV_SCHEMA_FILE(settings_v1),
-      [FACTORY_SLOT] = PJV_SCHEMA_FILE(factory),
+      [SETTINGS_SLOT] = pjv_schema_file_settings_v1,
+      [FACTORY_SLOT] = pjv_schema_file_factory,
   };
   /* 只初始化路径，长度初始为 0；这两个槽位会跨多次关闭和重开复用。 */
   memory_snapshot snapshots[FILE_COUNT] = {
@@ -148,7 +131,7 @@ int main(void) {
   };
   /* 普通会话不安装鉴权回调，默认不能写受限工厂文件。 */
   pjv_config options = {.file_list = {files, FILE_COUNT},
-                        .source_list = {write_sources, PJV_ARRAY_COUNT(write_sources)},
+                        .source_list = {write_sources, ARRAY_COUNT(write_sources)},
                         .storage = {.user = snapshots,
                                     .read_all = read_snapshot,
                                     .replace_atomic = replace_snapshot,
@@ -164,8 +147,8 @@ int main(void) {
   EXPECT(pjv_open_strict(&options, &ctx), PJV_OK);
   double speed;
   bool quiet;
-  EXPECT(pjv_get_number(ctx, FAN_SPEED, &speed), PJV_OK);
-  EXPECT(pjv_get_bool(ctx, QUIET_MODE, &quiet), PJV_OK);
+  EXPECT(pjv_get_number(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &speed), PJV_OK);
+  EXPECT(pjv_get_bool(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_QUIET_MODE, &quiet), PJV_OK);
   CHECK(speed == 2 && !quiet);
 
   /* 2. 产线配置：向受限工厂文件写入密钥引用，再将传感器校准值写入设置文件。 */
@@ -174,7 +157,7 @@ int main(void) {
   pjv_value value;
 
   /* 普通会话：仅传入产线来源名，不能获得工厂文件的写权限。 */
-  EXPECT(pjv_write_bytes(ctx, FACTORY_KEY_ID, write_sources[SOURCE_FACTORY].name, key_id),
+  EXPECT(pjv_write_bytes(ctx, PJV_PARAM_REF_FACTORY_IDENTITY_KEY_ID, write_sources[SOURCE_FACTORY].name, key_id),
          PJV_DENIED);
 
   /* 模拟宿主已认证产线身份：为这个会话安装鉴权回调，再打开同一份 RAM 存储。 */
@@ -183,20 +166,20 @@ int main(void) {
   EXPECT(pjv_open_strict(&options, &ctx), PJV_OK);
 
   /* 即使在产线会话中，写入来源也必须是 factory；通过鉴权后仍须校验字节长度。 */
-  EXPECT(pjv_write_bytes(ctx, FACTORY_KEY_ID, write_sources[SOURCE_UI].name, key_id), PJV_DENIED);
-  EXPECT(pjv_write_bytes(ctx, FACTORY_KEY_ID, write_sources[SOURCE_FACTORY].name, short_id),
+  EXPECT(pjv_write_bytes(ctx, PJV_PARAM_REF_FACTORY_IDENTITY_KEY_ID, write_sources[SOURCE_UI].name, key_id), PJV_DENIED);
+  EXPECT(pjv_write_bytes(ctx, PJV_PARAM_REF_FACTORY_IDENTITY_KEY_ID, write_sources[SOURCE_FACTORY].name, short_id),
          PJV_VALIDATION_FAILED);
-  EXPECT(pjv_get(ctx, FACTORY_KEY_ID, &value), PJV_NO_VALUE);
-  EXPECT(pjv_write_bytes(ctx, FACTORY_KEY_ID, write_sources[SOURCE_FACTORY].name, key_id), PJV_OK);
+  EXPECT(pjv_get(ctx, PJV_PARAM_REF_FACTORY_IDENTITY_KEY_ID, &value), PJV_NO_VALUE);
+  EXPECT(pjv_write_bytes(ctx, PJV_PARAM_REF_FACTORY_IDENTITY_KEY_ID, write_sources[SOURCE_FACTORY].name, key_id), PJV_OK);
 
   /* 校准写入普通设置文件，PJV 不调用工厂鉴权回调；本例把它安排在产线会话内。 */
-  EXPECT(pjv_write_number(ctx, CALIBRATION, write_sources[SOURCE_FACTORY].name, 7), PJV_OK);
+  EXPECT(pjv_write_number(ctx, PJV_PARAM_REF_SETTINGS_V1_SENSOR_OFFSET, write_sources[SOURCE_FACTORY].name, 7), PJV_OK);
 
   /* 结束产线会话，重开普通会话。产线权限随句柄结束，不能靠来源名复用。 */
   pjv_close(ctx);
   options.auth.cb = NULL;
   EXPECT(pjv_open_strict(&options, &ctx), PJV_OK);
-  EXPECT(pjv_write_bytes(ctx, FACTORY_KEY_ID, write_sources[SOURCE_FACTORY].name, key_id),
+  EXPECT(pjv_write_bytes(ctx, PJV_PARAM_REF_FACTORY_IDENTITY_KEY_ID, write_sources[SOURCE_FACTORY].name, key_id),
          PJV_DENIED);
   puts("Factory: unauthorized provisioning denied; key reference and calibration saved");
 
@@ -205,38 +188,39 @@ int main(void) {
   CHECK(!fan_settings_allowed(4, true));
   CHECK(fan_settings_allowed(1, true));
   const pjv_entry fan_settings[] = {
-      {FAN_SPEED, pjv_value_number(1)},
-      {QUIET_MODE, pjv_value_bool(true)},
+      {PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, pjv_value_number(1)},
+      {PJV_PARAM_REF_SETTINGS_V1_FAN_QUIET_MODE, pjv_value_bool(true)},
   };
   EXPECT(pjv_write_batch(ctx, write_sources[SOURCE_UI].name, fan_settings,
-                         PJV_ARRAY_COUNT(fan_settings)),
+                         ARRAY_COUNT(fan_settings)),
          PJV_OK);
 
   /* 关闭静音不触发组合限制，但 6 档超出参数表的 1～5 档范围，PJV 拒绝整批。 */
   const pjv_entry invalid_settings[] = {
-      {FAN_SPEED, pjv_value_number(6)},
-      {QUIET_MODE, pjv_value_bool(false)},
+      {PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, pjv_value_number(6)},
+      {PJV_PARAM_REF_SETTINGS_V1_FAN_QUIET_MODE, pjv_value_bool(false)},
   };
   CHECK(fan_settings_allowed(6, false));
   EXPECT(pjv_write_batch(ctx, write_sources[SOURCE_UI].name, invalid_settings,
-                         PJV_ARRAY_COUNT(invalid_settings)),
+                         ARRAY_COUNT(invalid_settings)),
          PJV_VALIDATION_FAILED);
   /* 类型化读取返回当前生效值；另读风速门槛，确认成功的 UI 写入将它设为 2。 */
   uint32_t threshold;
-  EXPECT(pjv_get_number(ctx, FAN_SPEED, &speed), PJV_OK);
-  EXPECT(pjv_get_bool(ctx, QUIET_MODE, &quiet), PJV_OK);
-  EXPECT(pjv_get_write_threshold(ctx, FAN_SPEED, &threshold), PJV_OK);
+  EXPECT(pjv_get_number(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &speed), PJV_OK);
+  EXPECT(pjv_get_bool(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_QUIET_MODE, &quiet), PJV_OK);
+  EXPECT(pjv_get_write_threshold(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &threshold), PJV_OK);
   CHECK(speed == 1 && quiet && threshold == 2);
   puts("UI: speed=1, quiet=on; invalid settings rejected");
 
   /* 4. OTA：关闭旧句柄，只替换设置文件的参数表，用 v2 重新打开同一份 BIN。 */
   pjv_close(ctx);
-  files[SETTINGS_SLOT] = PJV_SCHEMA_FILE(settings_v2);
+  files[SETTINGS_SLOT] = pjv_schema_file_settings_v2;
   EXPECT(pjv_open_strict(&options, &ctx), PJV_OK);
   const char* settings_file = files[SETTINGS_SLOT].name;
-  const pjv_ref auto_resume = PJV_KEY(settings_v2, fan, auto_resume);
+  const pjv_ref auto_resume = PJV_PARAM_REF_SETTINGS_V2_FAN_AUTO_RESUME;
+  /* v1 与 v2 的逻辑文件名和已有键名相同，因此旧引用仍可用。 */
   /* 此时默认层仍来自旧 BIN：风速默认 2 档，v2 新增键没有保存过的默认值。 */
-  EXPECT(pjv_get_default(ctx, FAN_SPEED, &value), PJV_OK);
+  EXPECT(pjv_get_default(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &value), PJV_OK);
   CHECK(value.type == PJV_NUMBER && value.as.number == 2);
   EXPECT(pjv_get_default(ctx, auto_resume, &value), PJV_NO_VALUE);
 
@@ -252,36 +236,36 @@ int main(void) {
     EXPECT(pjv_sync_defaults(ctx, settings_file), PJV_OK);
   }
   /* 分别看默认层和显式层：新默认风速是 3 档，用户显式设置的 1 档仍优先生效。 */
-  EXPECT(pjv_get_default(ctx, FAN_SPEED, &value), PJV_OK);
+  EXPECT(pjv_get_default(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &value), PJV_OK);
   CHECK(value.type == PJV_NUMBER && value.as.number == 3);
-  EXPECT(pjv_get_explicit(ctx, FAN_SPEED, &value), PJV_OK);
+  EXPECT(pjv_get_explicit(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &value), PJV_OK);
   CHECK(value.type == PJV_NUMBER && value.as.number == 1);
   /* 新增的自动恢复取 v2 默认值；原有静音设置和风速门槛保持不变。 */
   bool resume;
   EXPECT(pjv_get_bool(ctx, auto_resume, &resume), PJV_OK);
-  EXPECT(pjv_get_number(ctx, FAN_SPEED, &speed), PJV_OK);
-  EXPECT(pjv_get_bool(ctx, QUIET_MODE, &quiet), PJV_OK);
-  EXPECT(pjv_get_write_threshold(ctx, FAN_SPEED, &threshold), PJV_OK);
+  EXPECT(pjv_get_number(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &speed), PJV_OK);
+  EXPECT(pjv_get_bool(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_QUIET_MODE, &quiet), PJV_OK);
+  EXPECT(pjv_get_write_threshold(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &threshold), PJV_OK);
   CHECK(resume && speed == 1 && quiet && threshold == 2);
   puts("OTA: default speed 2 -> 3; UI override, quiet mode, and threshold preserved");
 
   /* 5. 写入门槛：用等级 10 的产线来源写回原值 1 档，数值不变，风速门槛从 2 提到 10。 */
-  EXPECT(pjv_write_number(ctx, FAN_SPEED, write_sources[SOURCE_FACTORY].name, 1), PJV_OK);
-  EXPECT(pjv_get_write_threshold(ctx, FAN_SPEED, &threshold), PJV_OK);
+  EXPECT(pjv_write_number(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, write_sources[SOURCE_FACTORY].name, 1), PJV_OK);
+  EXPECT(pjv_get_write_threshold(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &threshold), PJV_OK);
   CHECK(threshold == 10);
 
   /* 2 档和关闭静音都合法，但 UI 来源等级 2 低于风速门槛 10，整批写入被拒绝。 */
   CHECK(fan_settings_allowed(2, false));
   const pjv_entry blocked_settings[] = {
-      {FAN_SPEED, pjv_value_number(2)},
-      {QUIET_MODE, pjv_value_bool(false)},
+      {PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, pjv_value_number(2)},
+      {PJV_PARAM_REF_SETTINGS_V1_FAN_QUIET_MODE, pjv_value_bool(false)},
   };
   EXPECT(pjv_write_batch(ctx, write_sources[SOURCE_UI].name, blocked_settings,
-                         PJV_ARRAY_COUNT(blocked_settings)),
+                         ARRAY_COUNT(blocked_settings)),
          PJV_DENIED);
   /* 两个值都没变，特别是同批提交的静音开关也没有被单独更新。 */
-  EXPECT(pjv_get_number(ctx, FAN_SPEED, &speed), PJV_OK);
-  EXPECT(pjv_get_bool(ctx, QUIET_MODE, &quiet), PJV_OK);
+  EXPECT(pjv_get_number(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &speed), PJV_OK);
+  EXPECT(pjv_get_bool(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_QUIET_MODE, &quiet), PJV_OK);
   CHECK(speed == 1 && quiet);
   puts("Write policy: factory write raised speed threshold; UI write denied");
 
@@ -290,28 +274,28 @@ int main(void) {
   CHECK(!reset_allowed(HOST_OWNER, false));
   CHECK(reset_allowed(HOST_OWNER, true));
   /* EXCEPT_LIST 表示只保留清单里的校准键，清除设置文件其余键的显式值和门槛。 */
-  const pjv_key keep[] = {(CALIBRATION).key};
-  EXPECT(pjv_revert(ctx, settings_file, PJV_REVERT_EXCEPT_LIST, keep, PJV_ARRAY_COUNT(keep)), PJV_OK);
+  const pjv_key keep[] = {(PJV_PARAM_REF_SETTINGS_V1_SENSOR_OFFSET).key};
+  EXPECT(pjv_revert(ctx, settings_file, PJV_REVERT_EXCEPT_LIST, keep, ARRAY_COUNT(keep)), PJV_OK);
   /* 关闭再打开，确认恢复结果已写入 BIN，而不是只修改了当前句柄中的状态。 */
   pjv_close(ctx);
   EXPECT(pjv_open_strict(&options, &ctx), PJV_OK);
 
   /* 恢复目标回退到当前 v2 默认值，不是初始 v1 默认值；风速显式值已清除，门槛归零。 */
-  EXPECT(pjv_get_number(ctx, FAN_SPEED, &speed), PJV_OK);
-  EXPECT(pjv_get_bool(ctx, QUIET_MODE, &quiet), PJV_OK);
-  EXPECT(pjv_get_explicit(ctx, FAN_SPEED, &value), PJV_NO_VALUE);
-  EXPECT(pjv_get_write_threshold(ctx, FAN_SPEED, &threshold), PJV_OK);
+  EXPECT(pjv_get_number(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &speed), PJV_OK);
+  EXPECT(pjv_get_bool(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_QUIET_MODE, &quiet), PJV_OK);
+  EXPECT(pjv_get_explicit(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &value), PJV_NO_VALUE);
+  EXPECT(pjv_get_write_threshold(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &threshold), PJV_OK);
   CHECK(speed == 3 && !quiet && threshold == 0);
 
   /* 保留清单中的校准键不仅保留显式值 7，也保留产线写入留下的门槛 10。 */
-  EXPECT(pjv_get_explicit(ctx, CALIBRATION, &value), PJV_OK);
-  EXPECT(pjv_get_write_threshold(ctx, CALIBRATION, &threshold), PJV_OK);
+  EXPECT(pjv_get_explicit(ctx, PJV_PARAM_REF_SETTINGS_V1_SENSOR_OFFSET, &value), PJV_OK);
+  EXPECT(pjv_get_write_threshold(ctx, PJV_PARAM_REF_SETTINGS_V1_SENSOR_OFFSET, &threshold), PJV_OK);
   CHECK(value.type == PJV_NUMBER && value.as.number == 7 && threshold == 10);
   /* 工厂文件不是恢复目标；将密钥引用读入调用方缓冲区，同时核对长度、内容和门槛。 */
   uint8_t saved_key_id[sizeof(demo_key_id)];
   size_t size;
-  EXPECT(pjv_get_bytes(ctx, FACTORY_KEY_ID, saved_key_id, sizeof(saved_key_id), &size), PJV_OK);
-  EXPECT(pjv_get_write_threshold(ctx, FACTORY_KEY_ID, &threshold), PJV_OK);
+  EXPECT(pjv_get_bytes(ctx, PJV_PARAM_REF_FACTORY_IDENTITY_KEY_ID, saved_key_id, sizeof(saved_key_id), &size), PJV_OK);
+  EXPECT(pjv_get_write_threshold(ctx, PJV_PARAM_REF_FACTORY_IDENTITY_KEY_ID, &threshold), PJV_OK);
   CHECK(size == sizeof(demo_key_id) && memcmp(saved_key_id, demo_key_id, size) == 0 &&
         threshold == 10);
   puts("Reset: speed=3, quiet=off; calibration and factory key reference preserved");
@@ -319,14 +303,14 @@ int main(void) {
   /* 风速门槛已归零，UI 可再次用等级 2 原子提交风速和静音设置。 */
   CHECK(fan_settings_allowed(2, true));
   const pjv_entry reset_fan_settings[] = {
-      {FAN_SPEED, pjv_value_number(2)},
-      {QUIET_MODE, pjv_value_bool(true)},
+      {PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, pjv_value_number(2)},
+      {PJV_PARAM_REF_SETTINGS_V1_FAN_QUIET_MODE, pjv_value_bool(true)},
   };
   EXPECT(pjv_write_batch(ctx, write_sources[SOURCE_UI].name, reset_fan_settings,
-                         PJV_ARRAY_COUNT(reset_fan_settings)),
+                         ARRAY_COUNT(reset_fan_settings)),
          PJV_OK);
-  EXPECT(pjv_get_number(ctx, FAN_SPEED, &speed), PJV_OK);
-  EXPECT(pjv_get_bool(ctx, QUIET_MODE, &quiet), PJV_OK);
+  EXPECT(pjv_get_number(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_SPEED, &speed), PJV_OK);
+  EXPECT(pjv_get_bool(ctx, PJV_PARAM_REF_SETTINGS_V1_FAN_QUIET_MODE, &quiet), PJV_OK);
   CHECK(speed == 2 && quiet);
   puts("UI: settings writable again after reset");
   /* 先关闭最后一个 PJV 句柄，再销毁宿主提供的原生锁。 */

@@ -1,5 +1,5 @@
 # Build the demo, with the native mutex adapter only when locking is enabled.
-add_executable(pjv_demo demo.c)
+add_executable(pjv_demo demo.c params/demo_params.c)
 if("${CMAKE_RUNTIME_OUTPUT_DIRECTORY}" STREQUAL "")
     set_target_properties(pjv_demo PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${pjv_binary_dir}")
 endif()

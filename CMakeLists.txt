@@ -21,13 +21,47 @@ if(PJV_BUILD_CONVERTER AND CMAKE_CROSSCOMPILING)
     message(FATAL_ERROR "Build pjv_convert separately with a native host toolchain.")
 endif()
 
-include(src/pjv-library.cmake)
+get_filename_component(pjv_root "${CMAKE_CURRENT_SOURCE_DIR}" ABSOLUTE)
+add_subdirectory(pjv)
+
+# Helpers for this repository's own tests and tools; not part of the vendored pjv/ library.
+set(pjv_include_dir "${pjv_root}/pjv")
+set(pjv_convert_dir "${pjv_include_dir}/convert")
+set(pjv_snapshot_sources "${pjv_include_dir}/pjv_state.c" "${pjv_include_dir}/pjv_codec.c")
+
+function(pjv_add_library target)
+    add_library(${target} STATIC
+        "${pjv_include_dir}/pjv.c"
+        "${pjv_include_dir}/pjv_store.c"
+        ${pjv_snapshot_sources}
+    )
+    target_compile_features(${target} PUBLIC c_std_11)
+    target_include_directories(${target} PUBLIC "${pjv_include_dir}")
+    target_link_libraries(${target} PRIVATE ${PJV_MATH_LIBRARY})
+    target_compile_definitions(${target} PUBLIC "PJV_ENABLE_LOCKING=${pjv_locking}")
+endfunction()
+
+function(pjv_add_snapshot_conversion target)
+    target_sources(${target} PRIVATE
+        "${pjv_convert_dir}/pjv_snapshot_convert.c"
+        "${pjv_convert_dir}/pjv_codec_json.c"
+        "${pjv_convert_dir}/pjv_parson.c"
+    )
+endfunction()
+
+function(pjv_configure_device_conversion target)
+    target_compile_definitions(${target} PUBLIC "PJV_CONFIGURED_HOST_CONVERTER=${pjv_device_conversion}")
+    if(pjv_device_conversion)
+        pjv_add_snapshot_conversion(${target})
+        target_include_directories(${target} PUBLIC "${pjv_convert_dir}")
+    endif()
+endfunction()
 
 if(PJV_BUILD_EXAMPLE)
     add_subdirectory(examples)
 endif()
 if(PJV_BUILD_CONVERTER)
-    add_subdirectory(tools)
+    add_subdirectory(pjv_tool/snapshot)
 endif()
 if(PJV_BUILD_TESTS)
     enable_testing()

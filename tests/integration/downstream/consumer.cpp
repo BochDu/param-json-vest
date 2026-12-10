@@ -3,9 +3,10 @@
  * @brief Verify that a standalone C++ consumer can link and use the public PJV C API.
  */
 #include <cstddef>
+#include <cstring>
 
+#include "demo_params.h"
 #include "pjv.h"
-#include "pjv_schema.h"
 
 #if PJV_HOST_CONVERTER
 #include "pjv_snapshot_convert.h"
@@ -16,7 +17,9 @@ static_assert(PJV_HOST_CONVERTER == PJV_EXPECT_FEATURES, "conversion configurati
 
 int main() {
   const pjv_value value = pjv_value_bool(true);
-  if (value.type != PJV_BOOL || !value.as.boolean) {
+  const pjv_ref speed = pjv_param_ref_settings_v1_fan_speed();
+  if (value.type != PJV_BOOL || !value.as.boolean || std::strcmp(speed.file, "settings") != 0 ||
+      std::strcmp(speed.key.group, "fan") != 0 || std::strcmp(speed.key.key, "speed") != 0) {
     return 1;
   }
 #if PJV_HOST_CONVERTER

@@ -1,0 +1,12 @@
+[schemas.factory]
+name = "factory"
+path_stem = "factory"  # Uses PJV_SNAPSHOT_EXTENSION.
+default_id = "factory-v1"
+restricted_write = true
+
+# 中文: 产线配置时写入的 4 字节密钥标识，仅用于引用已配置的密钥，不包含密钥材料；固件不提供默认值，写入受产线授权策略限制。
+# English: A four-byte identifier written during factory provisioning. It references a provisioned key, contains no key material, has no firmware default, and requires authorized factory writes.
+[schemas.factory.groups.identity.key_id]
+type = "bytes"
+length = 4  # Bytes; no default is provisioned by firmware.
+description = "Non-secret reference to a provisioned key, not its key material."

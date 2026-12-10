@@ -14,7 +14,7 @@
 │
 ├─ 参数管理
 │  ├─ 配置与读取
-│  │  ├─ 手写参数表或 .def 清单
+│  │  ├─ 手写静态参数表，或由 TOML 生成
 │  │  ├─ 布尔、数值（可约束为整数）、字符串、固定长度字节
 │  │  └─ 有显式值就读显式值，否则读当前默认值
 │  └─ 写入与维护
@@ -33,22 +33,25 @@
       └─ 由应用验证并安装，不是自动加载步骤
 ```
 
-库负责参数规则和 BIN 快照编解码；应用提供[参数表、写入来源和鉴权策略](USAGE.md#接入配置)，并通过[存储回调](USAGE.md#存储回调与提交)接入文件、Flash 等后端。
+库负责参数规则和 BIN 快照编解码；应用提供[参数表、写入来源和鉴权策略](docs/USAGE.md#接入配置)，并通过[存储回调](docs/USAGE.md#存储回调与提交)接入文件、Flash 等后端。
 
-`pjv_open` 只加载 BIN。可用[主机工具](#主机端快照转换)或[可选内存接口](USAGE.md#设备端内存接口)将 JSON 转为 BIN，再用目标配置验证结果。
+`pjv_open` 只加载 BIN。可用[主机工具](#主机端快照转换)或[可选内存接口](docs/USAGE.md#设备端内存接口)将 JSON 转为 BIN，再用目标配置验证结果。
 
 ## 代码导航
 
 | 位置 | 职责 |
 | --- | --- |
-| [`include/`](include/) | 公开头文件；可选转换头位于 [`include/convert/`](include/convert/) |
-| [`src/`](src/) | 参数核心、互斥回调、状态、存储、BIN 编解码和内部头 |
-| [`src/convert/`](src/convert/) | 可选的双向内存转换实现和私有 JSON 编解码 |
-| [`tools/pjv_convert.c`](tools/pjv_convert.c) | 主机快照转换命令行和文件读写 |
+| [`pjv/`](pjv/) | 核心库源码：公开头、参数核心、状态与存储、BIN 编解码和内部头；`.c` / `.h` 直接平铺 |
+| [`pjv/convert/`](pjv/convert/) | 可选的双向内存转换、私有 JSON 编解码和适配版 Parson 源码 |
+| [`pjv/CMakeLists.txt`](pjv/CMakeLists.txt) | 唯一的构建文件：定义 `pjv::pjv`、编译期功能开关和自定义分配器辅助函数；可独立构建，也可直接 `add_subdirectory(pjv)` |
+| [`pjv_tool/snapshot/`](pjv_tool/snapshot/) | 主机快照转换命令 `pjv_convert`（JSON ↔ BIN） |
+| [`pjv_tool/toml/`](pjv_tool/toml/) | [TOML 规则](docs/PJV_TOML_RULE.md)及[修改](pjv_tool/toml/pjv-toml-edit/SKILL.md)、[检查](pjv_tool/toml/pjv-toml-check/SKILL.md)、[生成](pjv_tool/toml/pjv-toml-generate/SKILL.md)工具 |
 | [`examples/`](examples/) | 接入示例、[`examples/storage/`](examples/storage/) 的 POSIX 存储、[`examples/sync/`](examples/sync/) 的 Windows / POSIX 锁适配 |
-| [`tests/`](tests/)、[`third_party/`](third_party/) | 回归测试、性能基准与随附的 Parson |
+| [`tests/`](tests/) | 回归测试、性能基准与接入检查 |
+| [`docs/`](docs/) | 使用说明、项目边界与 TOML 规则 |
+| [`pjv/parson/`](pjv/parson/) | 平铺的 Parson 上游源码与许可证 |
 
-参数类型、默认值、回调和错误处理见 [`USAGE.md`](USAGE.md)，项目目标与设计边界见 [`PROJECT_SCOPE.md`](PROJECT_SCOPE.md)。
+参数类型、默认值、回调和错误处理见 [`USAGE.md`](docs/USAGE.md)，项目目标与设计边界见 [`PROJECT_SCOPE.md`](docs/PROJECT_SCOPE.md)。
 
 ## 快速开始
 
@@ -60,7 +63,7 @@ cmake --build build-example --config Release --target pjv_demo
 cmake -E chdir build-example ctest -C Release -R "^pjv[.]demo$" -V
 ```
 
-示例的参数定义集中在两处：[`settings.def`](examples/params/settings.def) 声明同一设置文件的两版参数；[`factory.def`](examples/params/factory.def) 用 `PJV_ROW_BYTES_NO_DEFAULT` 声明受限工厂文件中无默认值的密钥引用。`main` 按启动、产线配置、UI 设置、OTA、写入门槛和恢复出厂分段，在各场景直接展示 PJV API 和调用前的宿主判断。写入来源在 `write_sources` 中集中登记，通过枚举索引选择；示例仅在模拟的已认证产线会话中安装工厂文件的鉴权回调，普通会话不会因传入 `factory` 来源名而获得授权。实际接入应先由宿主认证调用者，再为其提供相应权限。
+示例参数见 [`examples/params/`](examples/params/)。构建直接使用已提交的生成代码，不需要 Python；维护参数定义时使用[代码导航](#代码导航)中的 TOML 工具。工厂文件是受限文件，密钥引用没有默认值。`main` 按启动、产线配置、UI 设置、OTA、写入门槛和恢复出厂分段，在各场景直接展示 PJV API 和调用前的宿主判断。写入来源在 `write_sources` 中集中登记，通过枚举索引选择；示例仅在模拟的已认证产线会话中安装工厂文件的鉴权回调，普通会话不会因传入 `factory` 来源名而获得授权。实际接入应先由宿主认证调用者，再为其提供相应权限。
 
 | 场景 | 宿主做什么 | PJV 做什么 |
 | --- | --- | --- |
@@ -78,41 +81,41 @@ cmake -E chdir build-example ctest -C Release -R "^pjv[.]sync_native$" --output-
 
 ## 接入
 
-在父工程启用 C 语言，将库放在应用的 `vendor/param-json-vest` 目录，在定义应用目标 `my_app` 后添加：
+在父工程启用 C 语言，将 `pjv/` 整个目录放到应用的 `vendor/pjv`，在定义应用目标 `my_app` 后添加：
 
 ```cmake
-add_subdirectory(vendor/param-json-vest)
+add_subdirectory(vendor/pjv)
 target_link_libraries(my_app PRIVATE pjv::pjv)
 ```
 
-应用包含 [`pjv.h`](include/pjv.h) 即可使用 API；如需手写参数表的辅助宏或 `.def` 清单，再使用 [`pjv_schema.h`](include/pjv_schema.h)。主 API 可从 C++ 调用；参数表辅助宏面向 C11。接入步骤：
+应用包含 [`pjv.h`](pjv/pjv.h) 即可使用 API。手写或生成的参数表如何接入，见[参数清单](docs/USAGE.md#参数清单)；生成的头文件可供 C 或 C++ 使用。接入步骤：
 
-1. 配置参数表、[存储回调](USAGE.md#存储回调与提交)和写入来源；受限文件还需提供鉴权回调才能显式写入。
-2. 调用 `pjv_open` 加载快照。应用可用 `pjv_default_id_changed` 和 `pjv_default_uuid_changed` 分别检查手写标签和实际默认值；需要使用固件内置默认值时，调用 `pjv_sync_defaults`。快照缺失时可直接读取内置默认值。详见[读取与维护](USAGE.md#读取与维护)。
+1. 配置参数表、[存储回调](docs/USAGE.md#存储回调与提交)和写入来源；受限文件还需提供鉴权回调才能显式写入。
+2. 调用 `pjv_open` 加载快照。应用可用 `pjv_default_id_changed` 和 `pjv_default_uuid_changed` 分别检查手写标签和实际默认值；需要使用固件内置默认值时，调用 `pjv_sync_defaults`。快照缺失时可直接读取内置默认值。详见[读取与维护](docs/USAGE.md#读取与维护)。
 3. 用 `pjv_ref` 指定文件、组和键来读写；用完调用 `pjv_close`。配置及其引用的数据须保持有效且不变，直到关闭句柄。
 
-同一底层快照只允许一个写入者。多线程共享同一实例时，可启用 `PJV_ENABLE_LOCKING`，在 `pjv_config.mutex` 填入应用提供的互斥回调。开关两种模式均链接 `pjv::pjv`、使用同一套 API，设备库不链接平台线程库。详见[多线程与借用数据生命周期](USAGE.md#多线程与借用数据生命周期)及[存储回调与提交](USAGE.md#存储回调与提交)。
+同一底层快照只允许一个写入者。多线程共享同一实例时，可启用 `PJV_ENABLE_LOCKING`，在 `pjv_config.mutex` 填入应用提供的互斥回调。开关两种模式均链接 `pjv::pjv`、使用同一套 API，设备库不链接平台线程库。详见[多线程与借用数据生命周期](docs/USAGE.md#多线程与借用数据生命周期)及[存储回调与提交](docs/USAGE.md#存储回调与提交)。
 
 ### 目录与移植
 
-最小 CMake 源码接入保留根 `CMakeLists.txt`、`src/` 和 `include/`，并随源码保留许可证。根文件负责选择构建目标；[`src/pjv-library.cmake`](src/pjv-library.cmake) 定义核心库，[`src/pjv-config.cmake`](src/pjv-config.cmake) 处理功能开关和兼容配置。默认作为子项目接入不需要 `examples/`、`tests/`、`tools/` 或 `third_party/`；如果将最小副本作为独立宿主工程构建，须显式指定 `-DPJV_BUILD_TESTS=OFF -DPJV_BUILD_CONVERTER=OFF`。启用转换时再按下表保留对应依赖。
+最小源码接入只需要整个 `pjv/` 目录，把它复制到宿主工程后调用 `add_subdirectory(pjv)` 并链接 `pjv::pjv` 即可；`pjv/CMakeLists.txt` 是其中唯一的构建文件，同时处理功能开关和兼容配置，也可把 `pjv/` 单独作为顶层工程构建。`pjv/` 内直接平铺核心 `.c` / `.h`，可选的转换实现和适配版 Parson 放在 `pjv/convert/`，Parson 上游源码与许可证放在 `pjv/parson/`，项目许可证在 `pjv/LICENSE`。仓库根 `CMakeLists.txt` 只负责本项目的示例、测试和主机工具；接入时不需要 `examples/`、`tests/` 或 `pjv_tool/`。
 
-CMake 目标只向下游传递公开头的搜索路径，`#include "pjv.h"` 等包含写法不变。此前直接从 `src/` 查找公开头的项目，需改为从 `include/` 查找。手动构建时按下表选择源文件：
+CMake 目标只向下游传递库头文件搜索路径：核心为 `pjv/`，启用转换时再加 `pjv/convert/`；`#include "pjv.h"` 等包含写法不变。此前从 `include/`、`src/` 或 `include/convert/` 查找头文件的项目，分别改为从 `pjv/` 或 `pjv/convert/` 查找。手动构建时按下表选择源文件：
 
 | 构建范围 | 源文件 | 头文件搜索路径 |
 | --- | --- | --- |
-| 设备库（互斥开启或关闭） | `src/pjv.c`、`src/pjv_state.c`、`src/pjv_store.c`、`src/pjv_codec.c` | `include/`；编译库时可加私有的 `src/` |
+| 设备库（互斥开启或关闭） | `pjv/pjv.c`、`pjv/pjv_state.c`、`pjv/pjv_store.c`、`pjv/pjv_codec.c` | `pjv/` |
 | Windows / POSIX 示例的互斥适配 | `examples/sync/pjv_sync_native.c` | 再加 `examples/sync/`；POSIX 还需链接平台线程库 |
-| 设备库启用双向转换（在默认构建之上增加） | `src/convert/pjv_snapshot_convert.c`、`src/convert/pjv_codec_json.c`、`third_party/parson_pjv/pjv_parson.c` | 再加 `include/convert/`；编译库还需私有的 `src/`、`third_party/parson_pjv/` |
+| 设备库启用双向转换（在默认构建之上增加） | `pjv/convert/pjv_snapshot_convert.c`、`pjv/convert/pjv_codec_json.c`、`pjv/convert/pjv_parson.c` | 再加 `pjv/convert/` |
 
 应用提供存储回调，编译器使用 C11；平台需要时链接数学库，并按工具链启用代码尺寸优化和未引用段裁剪。
 
 ### 日常读写
 
-以 [`settings.def`](examples/params/settings.def) 的整型风速为例。先[声明参数清单](USAGE.md#参数清单)，再通过 `PJV_KEY` 引用键；类型化接口仍使用 `double`。以下只演示单键读写 API，产品 UI 同时更新风速和静音模式时使用示例中的批量写入：
+以 [`settings_v1.toml`](examples/params/settings_v1.toml) 的整型风速为例：用生成的访问器获取键引用，数值接口仍使用 `double`。以下演示单键读写；同时更新风速和静音模式时，参照 [`examples/demo.c`](examples/demo.c) 使用批量写入：
 
 ```c
-const pjv_ref speed = PJV_KEY(settings_v1, fan, speed);
+const pjv_ref speed = pjv_param_ref_settings_v1_fan_speed();
 double current_speed;
 pjv_status status = pjv_get_number(ctx, speed, &current_speed);
 if (status == PJV_OK && current_speed > 2) {
@@ -120,13 +123,13 @@ if (status == PJV_OK && current_speed > 2) {
 }
 ```
 
-也可直接构造 `pjv_ref`，文件填配置的 `.name`，未设置时填 `.path`。类型在运行时确定时，用 `pjv_get` / `pjv_write`；同文件的多个值用 `pjv_write_batch` 原子提交。读取规则、状态码和写入鉴权见 [`USAGE.md`](USAGE.md)。
+也可直接构造 `pjv_ref`，文件填配置的 `.name`，未设置时填 `.path`。类型在运行时确定时，用 `pjv_get` / `pjv_write`；同文件的多个值用 `pjv_write_batch` 原子提交。读取规则、状态码和写入鉴权见 [`USAGE.md`](docs/USAGE.md)。
 
 ### 编译期配置
 
-设备快照固定使用 BIN。[`include/pjv_config.h`](include/pjv_config.h) 中的 `PJV_SNAPSHOT_EXTENSION` 固定为 `"bin"`，供应用拼接路径。设备库须满足 [BIN 的平台要求](USAGE.md#快照与边界)。
+设备快照固定使用 BIN。[`pjv/pjv_config.h`](pjv/pjv_config.h) 中的 `PJV_SNAPSHOT_EXTENSION` 固定为 `"bin"`，供应用拼接路径。设备库须满足 [BIN 的平台要求](docs/USAGE.md#快照与边界)。
 
-设备默认不编入 JSON 转换或 Parson。如需双向内存转换，配置 `-DPJV_ENABLE_SNAPSHOT_CONVERSION=ON`。手动构建时，在库与调用方的编译选项中统一设置 `PJV_HOST_CONVERTER=1`。此开关不改变设备存储格式，也不控制主机工具。见[设备端内存接口](USAGE.md#设备端内存接口)。
+设备默认不编入 JSON 转换或 Parson。如需双向内存转换，配置 `-DPJV_ENABLE_SNAPSHOT_CONVERSION=ON`。手动构建时，在库与调用方的编译选项中统一设置 `PJV_HOST_CONVERTER=1`。此开关不改变设备存储格式，也不控制主机工具。见[设备端内存接口](docs/USAGE.md#设备端内存接口)。
 
 互斥回调默认关闭。使用 CMake 时设置 `-DPJV_ENABLE_LOCKING=ON` 开启；手动构建时统一设置 `PJV_ENABLE_LOCKING=1`。CMake 中两项功能设置为空时仍会读取配置头、全局 C 编译选项和父工程目录级宏，兼容已有接法。新接入建议选一种配置来源，不要为同一次构建指定冲突的开关值。
 
@@ -156,7 +159,7 @@ pjv_use_allocator(pjv "${CMAKE_CURRENT_SOURCE_DIR}/board/pjv_allocator.h")
 
 ### 主机端快照转换
 
-[`tools/pjv_convert.c`](tools/pjv_convert.c) 是独立的 C 命令行工具，与设备端内存转换共用编解码。用主机原生 C 编译器构建一次，之后直接传入完整的 `.json` 或 `.bin` 快照路径。裸 Flash 须先按应用的存储布局导出快照原始字节和准确长度，不包含存储头或分区填充。
+[`pjv_tool/snapshot/pjv_convert.c`](pjv_tool/snapshot/pjv_convert.c) 是独立的 C 命令行工具，与设备端内存转换共用编解码。用主机原生 C 编译器构建一次，之后直接传入完整的 `.json` 或 `.bin` 快照路径。裸 Flash 须先按应用的存储布局导出快照原始字节和准确长度，不包含存储头或分区填充。
 
 ```sh
 cmake -S . -B build-host -DPJV_BUILD_TESTS=OFF -DPJV_BUILD_CONVERTER=ON
@@ -167,36 +170,43 @@ cmake --build build-host --config Release --target pjv_convert
 
 Windows 使用 `pjv_convert.exe`；Visual Studio 等多配置生成器的可执行文件位于 `build-host/Release/`。省略输出路径时，在输入文件旁生成同名的另一种格式。
 
-工具不会覆盖既有文件，也不负责原子安装快照。以命令成功退出为准；安装前，用目标固件的参数表，把验证配置的 `.path` 或 `read_all` 临时指向待安装的 BIN，再调用 `pjv_open`。必须确认回调实际读到了候选快照；文件缺失时可能回退到内置默认值，不能算验证通过。验证不写盘。格式和校验范围见[快照转换](USAGE.md#快照转换)。
+工具不会覆盖既有文件，也不负责原子安装快照。以命令成功退出为准；安装前，用目标固件的参数表，把验证配置的 `.path` 或 `read_all` 临时指向待安装的 BIN，再调用 `pjv_open`。必须确认回调实际读到了候选快照；文件缺失时可能回退到内置默认值，不能算验证通过。验证不写盘。格式和校验范围见[快照转换](docs/USAGE.md#快照转换)。
 
 ## 测试与源码发布
 
-测试统一在 [`tests/CMakeLists.txt`](tests/CMakeLists.txt) 注册：[`core/`](tests/core/) 检查库行为、可移植性和参数清单；[`integration/`](tests/integration/) 检查示例、POSIX 存储和快照转换；[`tools/`](tests/tools/) 检查 Parson 生成结果；[`benchmarks/`](tests/benchmarks/) 放性能基准。
+| 目录 | 覆盖范围 | 入口 |
+| --- | --- | --- |
+| [`tests/core/`](tests/core/) | 库行为、参数校验、快照与可移植性 | `ctest -L core` |
+| [`tests/integration/`](tests/integration/) | 下游接入、互斥、存储、快照转换和示例 | `ctest -L integration` |
+| [`tests/tools/`](tests/tools/) | TOML 校验、静态表生成和产物同步 | `python -B tests/tools/test_codegen.py` |
+| [`tests/benchmarks/`](tests/benchmarks/) | 性能基准与可选冒烟检查 | `pjv_bench`；冒烟用例由 CTest 执行 |
 
-用主机的原生编译器验证设备库和主机转换工具。可向 `ctest` 传入 `-L core`（核心）、`-L tools`（工具）或 `-L integration`（集成）筛选。以下使用单配置生成器；多配置生成器在构建时加 `--config Release`，运行测试时加 `-C Release`。
+### 主机回归
+
+在仓库根目录，用主机 C11 编译器构建并运行。以下命令同时启用示例、主机快照转换器和互斥；CTest 用例注册在 [`tests/CMakeLists.txt`](tests/CMakeLists.txt)，POSIX 存储用例只在 UNIX 上运行。
 
 ```sh
-cmake -S . -B build-check -DCMAKE_BUILD_TYPE=Release -DPJV_BUILD_TESTS=ON
-cmake --build build-check
-(cd build-check && ctest --output-on-failure)
+cmake -S . -B build-check -DCMAKE_BUILD_TYPE=Release -DPJV_BUILD_TESTS=ON -DPJV_BUILD_EXAMPLE=ON -DPJV_BUILD_CONVERTER=ON -DPJV_ENABLE_LOCKING=ON
+cmake --build build-check --config Release
+(cd build-check && ctest -C Release --output-on-failure)
 ```
 
-本机构建中的 `pjv.downstream.off` 和 `pjv.downstream.on` 用独立父工程分别检查核心和启用可选功能的接入：只链接 `pjv::pjv`，不注册主机工具，并运行内存后端的保存/重开示例。有 C++ 编译器时也检查 C++ 调用和链接；设置 `-DPJV_TEST_REQUIRE_CXX=ON` 后，没有 C++ 编译器会使下游测试失败。
+`pjv.downstream.off` 和 `pjv.downstream.on` 验证**整仓作为子项目**的接入：父工程只链接 `pjv::pjv`，检查不会引入主机工具，并运行内存后端的保存和重开流程。有 C++ 编译器时还检查 C++17 调用和链接；要把这项检查设为必跑，可配置 `-DPJV_TEST_REQUIRE_CXX=ON`。
 
-[移植性 CI](.github/workflows/portability.yml) 运行现有 CTest 测试，不需要额外的单测框架。宿主测试失败会使任务失败，并保存 JUnit 报告 `build-host/test-results/junit.xml`。核心库和 C 用例要求 C11；独立的 C++ 用例用 C++17，不改变核心库或下游目标的语言要求。
+### 工具与性能测试
 
-| 范围 | CI 工具链 | 验证 |
-| --- | --- | --- |
-| Linux 宿主 | Ubuntu 24.04 runner 的 GCC、Clang | CTest、C/C++ 下游接入、锁和转换开关 |
-| Windows 宿主 | Windows Server 2022 runner 的 Visual Studio 2022 / MSVC | CTest、C/C++ 下游接入、锁和转换开关 |
-| 裸机 ARM | Ubuntu 24.04 的 `gcc-arm-none-eabi`、newlib | Cortex-M4 核心静态库编译；不代表固件链接、板上运行或 Flash 断电验证 |
+TOML 生成器回归独立于 CTest。用 Python 3.11 或更新版本从仓库根目录运行，不需要第三方包，也不会给 C 库构建引入 Python 依赖：
 
-GCC、Clang、MSVC 和 ARM 编译器的具体版本由各任务的 CMake 配置日志记录。格式检查固定使用 `clang-format` 18 和仓根 `.clang-format`：公开头、内存示例和 C++ 下游用例的格式错误会使任务失败，其余自研源码暂只报告差异，`third_party/` 不参加格式检查。存量格式收敛宜单独提交；此检查不是 MISRA 合规验证。
+```sh
+python -B tests/tools/test_codegen.py
+```
 
-[`third_party/parson_pjv/pjv_parson_port.cmake`](third_party/parson_pjv/pjv_parson_port.cmake) 从固定版本的上游源码重新生成定制 Parson，`pjv.parson_port` 测试验证生成结果与仓库中的副本一致。正常构建直接使用该副本，不运行维护脚本。
+要在 CTest 中运行基准冒烟用例，配置时同时开启 `PJV_BUILD_TESTS` 和 `PJV_BUILD_BENCHMARKS`，构建后以 `-R '^pjv[.]benchmark(_commit)?_smoke$'` 筛选。独立运行基准见[性能基准](docs/USAGE.md#运行性能基准)。
 
-当前按源码发布，通过 `add_subdirectory` 接入，不提供 `find_package` 安装包。发布前从干净源码归档验证上述构建及下游链接；在 Windows 或 POSIX 环境开启 `PJV_BUILD_EXAMPLE` 验证带锁示例。POSIX 存储随 UNIX 测试构建验证，可开启 `PJV_BUILD_BENCHMARKS` 运行基准冒烟测试。归档保留示例、测试、工具及下方两份许可证，不包含构建产物。
+### 源码发布
+
+当前按源码发布，通过 `add_subdirectory` 接入，不提供 `find_package` 安装包。发布前从干净的源码归档重跑主机回归和工具测试，并用独立父工程验证仅复制 `pjv/` 的最小接入。归档保留示例、测试和工具，不包含构建产物。适配版 Parson 随 `pjv/convert/` 发布，构建不依赖生成器；上游源码与许可证保留在 `pjv/parson/`。
 
 ## 许可证
 
-项目自有代码采用 [MIT 许可证](LICENSE)。随附的 Parson 1.5.4 及其适配副本保留上游的 [MIT 许可与版权声明](third_party/parson/LICENSE)。
+项目自有代码采用 [MIT 许可证](pjv/LICENSE)。随附的 Parson 1.5.4 及其适配副本保留上游的 [MIT 许可与版权声明](pjv/parson/LICENSE)。

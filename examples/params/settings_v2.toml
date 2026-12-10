@@ -1,0 +1,35 @@
+# Reuses the v1 logical file and snapshot path; register only one version at a time.
+[schemas.settings_v2]
+name = "settings"
+path_stem = "settings"
+default_id = "air-v2"
+
+# 中文: 记录是否启用风扇自动恢复；true 表示启用，false 表示关闭。此项是 v2 新增参数，内置默认值为 true；示例通过 OTA 同步把该默认值加入旧快照。
+# English: Stores whether automatic fan resume is enabled. True enables it and false disables it. This v2-only setting defaults to true; the demo adds that default to the old snapshot during OTA synchronization.
+[schemas.settings_v2.groups.fan.auto_resume]
+type = "bool"
+default = true
+
+# 中文: 记录用户选择的风扇静音模式；true 表示启用，false 表示关闭。v2 内置默认关闭，OTA 同步默认值时保留用户已经显式设置的模式。
+# English: Stores the user's fan quiet-mode setting. True enables it and false disables it. The built-in v2 default is false, and OTA default synchronization preserves any explicit setting.
+[schemas.settings_v2.groups.fan.quiet_mode]
+type = "bool"
+default = false
+
+# 中文: 设置风扇档位，不表示转速；只允许 1 到 5 的整数。v2 内置默认改为 3 档，OTA 同步默认值时不覆盖用户显式设置的档位。
+# English: Selects a fan level, not a rotational speed. Only integer levels 1 through 5 are valid. The built-in v2 default is level 3; OTA default synchronization does not replace an explicitly selected level.
+[schemas.settings_v2.groups.fan.speed]
+type = "number"
+integer_only = true
+default = 3  # OTA changes the built-in default, not an explicit user setting.
+minimum = 1
+maximum = 5
+
+# 中文: 保存产线传感器校准的偏移量；示例未指定物理单位，只允许 -20 到 20 的整数，v2 内置默认 3，已经写入的校准值优先。
+# English: Stores the factory sensor calibration offset. The demo assigns no physical unit; it accepts integers from -20 to 20, defaults to 3 in v2, and gives precedence to an explicitly written calibration value.
+[schemas.settings_v2.groups.sensor.offset]
+type = "number"
+integer_only = true
+default = 3
+minimum = -20
+maximum = 20
