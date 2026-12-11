@@ -121,7 +121,13 @@ foreach(snapshot IN ITEMS
     [=[{"format":99,"default_id":"invalid","groups":{}}]=]
     [=[{"format":1.0000000000000000001,"default_id":"invalid","groups":{}}]=]
     [=[{"format":1,"default_id":"duplicate","default\u005fid":"invalid","groups":{}}]=]
+    [=[{"format":1,"default_id":"duplicate","groups":{"app":{},"other":{},"\u0061pp":{}}}]=]
+    [=[{"format":1,"default_id":"duplicate","groups":{"app":{"key":{"default":true},"other":{"threshold":0},"\u006bey":{"explicit":false}}}}]=]
+    [=[{"format":1,"default_id":"duplicate","groups":{"app":{"key":{"threshold":0,"thres\u0068old":0}}}}]=]
+    [=[{"format":1,"default_id":"invalid","groups":{"app\u0000":{"key":{"threshold":0}}}}]=]
     [=[{"format":1,"default_id":"invalid","groups":{"app":{"key":{"threshold":4294967296}}}}]=]
+    [=[{"format":1,"default_id":"invalid","groups":{"app":{"key":{"threshold":4294967295.0000001}}}}]=]
+    [=[{"format":1,"default_id":"invalid","groups":{"app":{"key":{"threshold":1e-9999}}}}]=]
     [=[{"format":1,"default_id":"invalid","groups":{"app":{"key":{"explicit":1e999}}}}]=]
     [=[{"format":1,"default_id":"invalid","groups":{"app":{"key":{"explicit":"\uD83D"}}}}]=]
 )

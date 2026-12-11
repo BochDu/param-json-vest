@@ -27,12 +27,7 @@ pjv_status pjv_snapshot_convert(pjv_snapshot_format source, pjv_snapshot_format 
   pjv_file_state file = {0};
   pjv_status status;
   if (source == PJV_SNAPSHOT_JSON) {
-    char* json = pjv_copy_string_n(input, input_size);
-    if (!json) {
-      return PJV_NO_MEMORY;
-    }
-    status = pjv_json_decode(&file, json, input_size);
-    pjv_mem_free(json);
+    status = pjv_json_decode(&file, input, input_size);
   } else {
     status = pjv_binary_decode(&file, input, input_size, false);
   }

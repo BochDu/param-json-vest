@@ -86,9 +86,13 @@ if(pjv_device_conversion)
     target_sources(pjv PRIVATE
         convert/pjv_snapshot_convert.c
         convert/pjv_codec_json.c
-        convert/pjv_parson.c
+        convert/pjv_yyjson.c
+        ../yyjson/yyjson.c
     )
-    target_include_directories(pjv PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/convert")
+    target_include_directories(pjv
+        PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/convert"
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../yyjson"
+    )
 endif()
 
 # Public helper for a custom allocator header.

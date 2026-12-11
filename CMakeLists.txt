@@ -45,8 +45,10 @@ function(pjv_add_snapshot_conversion target)
     target_sources(${target} PRIVATE
         "${pjv_convert_dir}/pjv_snapshot_convert.c"
         "${pjv_convert_dir}/pjv_codec_json.c"
-        "${pjv_convert_dir}/pjv_parson.c"
+        "${pjv_convert_dir}/pjv_yyjson.c"
+        "${pjv_root}/yyjson/yyjson.c"
     )
+    target_include_directories(${target} PRIVATE "${pjv_root}/yyjson")
 endfunction()
 
 function(pjv_configure_device_conversion target)
