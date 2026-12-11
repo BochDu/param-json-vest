@@ -169,16 +169,17 @@ static int bin_compare_cstr(const char* text, size_t size, const char* cstr) {
 }
 
 static const pjv_param* bin_find_param(const pjv_file_state* file, pjv_key key, size_t group_size,
-                                       size_t key_size) {
-  size_t lo = 0, hi = file->config->param_count;
-  while (lo < hi) {
-    size_t mid = lo + (hi - lo) / 2;
+                                       size_t key_size, size_t* next) {
+  size_t lo = *next, hi = file->config->param_count;
+  /* Snapshot keys are strictly increasing. Try the next candidate before bisecting gaps. */
+  for (size_t mid = lo; lo < hi; mid = lo + (hi - lo) / 2) {
     const pjv_param* param = pjv_state_param_at(file, mid);
     int cmp = bin_compare_cstr(key.group, group_size, param->key.group);
     if (!cmp) {
       cmp = bin_compare_cstr(key.key, key_size, param->key.key);
     }
     if (!cmp) {
+      *next = mid + 1;
       return param;
     }
     if (cmp < 0) {
@@ -187,6 +188,7 @@ static const pjv_param* bin_find_param(const pjv_file_state* file, pjv_key key, 
       lo = mid + 1;
     }
   }
+  *next = lo;
   return NULL;
 }
 
@@ -209,6 +211,7 @@ static pjv_status bin_decode_rows(pjv_file_state* file, bin_reader* reader, uint
                                   load_counts* counts, bool strict) {
   const char* previous_group = NULL;
   size_t previous_group_size = 0;
+  size_t next_param = 0;
   for (uint16_t i = 0; i < group_count; ++i) {
     const char* group = NULL;
     size_t group_size = 0;
@@ -251,7 +254,7 @@ static pjv_status bin_decode_rows(pjv_file_state* file, bin_reader* reader, uint
       }
       pjv_key disk_key = {group, key};
       const pjv_param* param =
-          file->config ? bin_find_param(file, disk_key, group_size, key_size) : NULL;
+          file->config ? bin_find_param(file, disk_key, group_size, key_size, &next_param) : NULL;
       if (counts) {
         if ((strict && !param) ||
             (has_default && !pjv_saved_value_matches(param, &default_value, strict)) ||
