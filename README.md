@@ -42,14 +42,13 @@
 | 位置 | 职责 |
 | --- | --- |
 | [`pjv/`](pjv/) | 核心库源码：公开头、参数核心、状态与存储、BIN 编解码和内部头；`.c` / `.h` 直接平铺 |
-| [`pjv/convert/`](pjv/convert/) | 可选的双向内存转换、私有 JSON 编解码和 yyjson 分配器适配 |
-| [`pjv/CMakeLists.txt`](pjv/CMakeLists.txt) | 唯一的构建文件：定义 `pjv::pjv`、编译期功能开关和自定义分配器辅助函数；可独立构建，也可直接 `add_subdirectory(pjv)` |
+| [`pjv/convert/`](pjv/convert/) | 可选的双向内存转换及其内部实现 |
+| [`pjv/CMakeLists.txt`](pjv/CMakeLists.txt) | 设备库的 CMake 入口：定义 `pjv::pjv`、编译期功能开关和自定义分配器辅助函数；可独立构建，也可直接 `add_subdirectory(pjv)` |
 | [`pjv_tool/snapshot/`](pjv_tool/snapshot/) | 主机快照转换命令 `pjv_convert`（JSON ↔ BIN） |
 | [`pjv_tool/toml/`](pjv_tool/toml/) | [TOML 规则](pjv_tool/toml/PJV_TOML_RULE.md)及[检查](pjv_tool/toml/pjv-toml-check/SKILL.md)、[生成](pjv_tool/toml/pjv-toml-generate/SKILL.md)工具 |
 | [`examples/`](examples/) | 接入示例、[`examples/storage/`](examples/storage/) 的 POSIX 存储、[`examples/sync/`](examples/sync/) 的 Windows / POSIX 锁适配 |
 | [`tests/`](tests/) | 回归测试、性能基准与接入检查 |
 | [`docs/`](docs/) | 使用说明与项目边界 |
-| [`yyjson/`](yyjson/) | yyjson 0.13.0 上游源码与许可证，仅用于可选转换和主机工具 |
 
 参数类型、默认值、回调和错误处理见 [`USAGE.md`](docs/USAGE.md)，项目目标与设计边界见 [`PROJECT_SCOPE.md`](docs/PROJECT_SCOPE.md)。
 
@@ -104,7 +103,7 @@ target_link_libraries(my_app PRIVATE pjv::pjv)
 
 ### 目录与移植
 
-核心库接入只需要 `pjv/`，把它复制到宿主工程后调用 `add_subdirectory(pjv)` 并链接 `pjv::pjv` 即可；也可把 `pjv/` 单独作为顶层工程构建。如果开启可选快照转换，要同时把 `yyjson/` 放在 `pjv/` 同级。`pjv/` 内平铺核心 `.c` / `.h`，转换实现放在 `pjv/convert/`。仓库根 `CMakeLists.txt` 额外负责本项目的示例、测试和主机工具；接入库时不需要 `examples/`、`tests/` 或 `pjv_tool/`。
+核心库接入只需要 `pjv/`，把它复制到宿主工程后调用 `add_subdirectory(pjv)` 并链接 `pjv::pjv` 即可；也可把 `pjv/` 单独作为顶层工程构建。启用可选快照转换时还需带上随附的依赖，详见 [JSON 库的选择](docs/JSON_LIB.md)。`pjv/` 内平铺核心 `.c` / `.h`，转换实现放在 `pjv/convert/`。仓库根 `CMakeLists.txt` 额外负责本项目的示例、测试和主机工具；接入库时不需要 `examples/`、`tests/` 或 `pjv_tool/`。
 
 CMake 目标只向下游传递库头文件搜索路径：核心为 `pjv/`，启用转换时再加 `pjv/convert/`；`#include "pjv.h"` 等包含写法不变。此前从 `include/`、`src/` 或 `include/convert/` 查找头文件的项目，分别改为从 `pjv/` 或 `pjv/convert/` 查找。手动构建时按下表选择源文件：
 
@@ -112,7 +111,7 @@ CMake 目标只向下游传递库头文件搜索路径：核心为 `pjv/`，启�
 | --- | --- | --- |
 | 设备库（互斥开启或关闭） | `pjv/pjv.c`、`pjv/pjv_state.c`、`pjv/pjv_store.c`、`pjv/pjv_codec.c` | `pjv/` |
 | Windows / POSIX 示例的互斥适配 | `examples/sync/pjv_sync_native.c` | 再加 `examples/sync/`；POSIX 还需链接平台线程库 |
-| 设备库启用双向转换（在默认构建之上增加） | `pjv/convert/pjv_snapshot_convert.c`、`pjv/convert/pjv_codec_json.c`、`pjv/convert/pjv_yyjson.c`、`yyjson/yyjson.c` | 再加 `pjv/convert/` 和 `yyjson/` |
+| 设备库启用双向转换（在默认构建之上增加） | 按 [`pjv/CMakeLists.txt`](pjv/CMakeLists.txt) 的转换分支加入源文件 | 再加 `pjv/convert/`；第三方头文件路径仅供库内部编译使用 |
 
 应用提供存储回调，编译器使用 C11；平台需要时链接数学库，并按工具链启用代码尺寸优化和未引用段裁剪。
 
@@ -135,7 +134,7 @@ if (status == PJV_OK && current_speed > 2) {
 
 设备快照固定使用 BIN。[`pjv/pjv_config.h`](pjv/pjv_config.h) 中的 `PJV_SNAPSHOT_EXTENSION` 固定为 `"bin"`，供应用拼接路径。设备库须满足 [BIN 的平台要求](docs/USAGE.md#快照与边界)。
 
-设备默认不编入 JSON 转换或 yyjson。如需双向内存转换，配置 `-DPJV_ENABLE_SNAPSHOT_CONVERSION=ON`。手动构建时，在库与调用方的编译选项中统一设置 `PJV_HOST_CONVERTER=1`。此开关不改变设备存储格式，也不控制主机工具。见[设备端内存接口](docs/USAGE.md#设备端内存接口)。
+设备默认不编入 JSON 转换及其依赖。如需双向内存转换，配置 `-DPJV_ENABLE_SNAPSHOT_CONVERSION=ON`。手动构建时，在库与调用方的编译选项中统一设置 `PJV_HOST_CONVERTER=1`。此开关不改变设备存储格式，也不控制主机工具。见[设备端内存接口](docs/USAGE.md#设备端内存接口)。
 
 互斥回调默认关闭。使用 CMake 时设置 `-DPJV_ENABLE_LOCKING=ON` 开启；手动构建时统一设置 `PJV_ENABLE_LOCKING=1`。CMake 中两项功能设置为空时仍会读取配置头、全局 C 编译选项和父工程目录级宏，兼容已有接法。新接入建议选一种配置来源，不要为同一次构建指定冲突的开关值。
 
@@ -153,7 +152,7 @@ pjv_use_allocator(pjv "${CMAKE_CURRENT_SOURCE_DIR}/board/pjv_allocator.h")
 | `PJV_BUILD_EXAMPLE` | `OFF` | 构建 `pjv_demo`；启用互斥时使用 Windows / POSIX 原生锁适配。 |
 | `PJV_BUILD_BENCHMARKS` | `OFF` | 构建性能基准。 |
 | `PJV_BUILD_CONVERTER` | 仅主机本机构建且为独立工程时 `ON` | 单独构建主机工具 `pjv_convert`；交叉编译时请另开主机构建目录。 |
-| `PJV_ENABLE_SNAPSHOT_CONVERSION` | 空（默认不启用） | 控制 `pjv::pjv` 是否包含可选的内存转换和 yyjson。 |
+| `PJV_ENABLE_SNAPSHOT_CONVERSION` | 空（默认不启用） | 控制 `pjv::pjv` 是否编入可选的双向内存转换。 |
 | `PJV_ENABLE_LOCKING` | 空（默认不启用） | `ON` 编入可选互斥回调调用，`OFF` 不编入；两者都链接 `pjv::pjv`。 |
 | `PJV_MATH_LIBRARY` | MSVC 为空，其他为 `m` | 指定数学库；由 C 运行库提供时可设为空。 |
 
@@ -211,8 +210,8 @@ python -B tests/tools/test_codegen.py
 
 ### 源码发布
 
-当前按源码发布，通过 `add_subdirectory` 接入，不提供 `find_package` 安装包。发布前从干净的源码归档重跑主机回归和工具测试，并用独立父工程验证仅复制 `pjv/` 的核心接入。归档保留示例、测试、工具和 `yyjson/`，不包含构建产物。构建不需要网络下载依赖，也不依赖生成器。
+当前按源码发布，通过 `add_subdirectory` 接入，不提供 `find_package` 安装包。发布前从干净的源码归档重跑主机回归和工具测试，并用独立父工程验证仅复制 `pjv/` 的核心接入。归档保留示例、测试、工具和随附的第三方源码及许可证，不包含构建产物。构建不需要网络下载依赖，也不依赖生成器。
 
 ## 许可证
 
-项目自有代码采用 [MIT 许可证](pjv/LICENSE)。随附的 yyjson 0.13.0 保留上游的 [MIT 许可与版权声明](yyjson/LICENSE)。
+项目自有代码采用 [MIT 许可证](pjv/LICENSE)。随附的第三方源码保留上游许可证和版权声明，详见对应目录下的 `LICENSE`。
