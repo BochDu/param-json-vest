@@ -9,7 +9,7 @@ import tomllib
 
 
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*\Z")
-SCHEMA_FIELDS = {"name", "path", "path_stem", "default_id", "restricted_write", "groups"}
+SCHEMA_FIELDS = {"name", "path", "path_stem", "default_id", "restricted_write", "groups", "retired"}
 TYPE_FIELDS = {
     "bool": set(),
     "number": {"minimum", "maximum", "integer_only"},
@@ -295,46 +295,104 @@ def load(inputs):
     return schemas, sources
 
 
+def grouped_rows(groups, where):
+    if not isinstance(groups, dict):
+        raise ValueError(f"{where}: expected a table")
+    for group, keys in groups.items():
+        group_where = f"{where}.{group}"
+        identifier(group, group_where)
+        if not isinstance(keys, dict) or not keys:
+            raise ValueError(f"{group_where}: expected at least one field")
+        for key, row in keys.items():
+            key_where = f"{group_where}.{key}"
+            identifier(key, key_where)
+            yield (group, key), row, key_where
+
+
+def lifecycle_entries(schemas, *, baseline=False):
+    entries = {}
+    for schema, (path, config) in sorted(schemas.items()):
+        where = f"{path}: schemas.{schema}"
+        identifier(schema, where)
+        fields(config, SCHEMA_FIELDS, where)
+        name = config.get("name")
+        if baseline or "retired" in config or "name" in config:
+            name = text(name, f"{where}.name")
+        active = {key for key, _, _ in grouped_rows(config.get("groups"), f"{where}.groups")}
+        retired = {}
+        for key, row, key_where in grouped_rows(config.get("retired", {}), f"{where}.retired"):
+            fields(row, {"since", "reason"}, key_where)
+            for field in ("since", "reason"):
+                value = text(row.get(field), f"{key_where}.{field}")
+                if not value.strip():
+                    raise ValueError(f"{key_where}.{field}: expected nonblank text")
+            if key in active:
+                raise ValueError(f"{key_where}: retired field {'.'.join(key)} is still active")
+            retired[key] = row["since"]
+        entries[schema] = (where, name, active, retired)
+    return entries
+
+
+def check_retirement_transition(older, newer):
+    old_where, _, old_active, old_retired = older
+    where, _, active, retired = newer
+    for key in sorted(active & old_retired.keys()):
+        raise ValueError(f"{where}: cannot reuse retired field {'.'.join(key)} from {old_where}")
+    for key in sorted(old_retired):
+        if key not in retired or retired[key] != old_retired[key]:
+            raise ValueError(f"{where}: must retain retired field {'.'.join(key)} and its since value "
+                             f"from {old_where}")
+    for key in sorted(old_active - active - retired.keys()):
+        raise ValueError(f"{where}: removed field {'.'.join(key)} from {old_where} must be listed in retired")
+
+
+def check_retirement(schemas, baseline):
+    entries = lifecycle_entries(schemas)
+    released = lifecycle_entries(baseline, baseline=True)
+    baseline_names = set()
+    for schema, older in released.items():
+        where, name, _, _ = older
+        if name in baseline_names:
+            raise ValueError(f"{where}: baseline must contain only one schema for name {name!r}")
+        baseline_names.add(name)
+        current = entries.get(schema)
+        if current is None:
+            raise ValueError(f"{where}: missing current schema with the same ID {schema!r}")
+        if current[1] != name:
+            raise ValueError(f"{current[0]}: name must match baseline schema {schema!r}")
+        if sum(entry[1] == name for entry in entries.values()) != 1:
+            raise ValueError(f"{current[0]}: expected one current schema for baseline name {name!r}")
+        check_retirement_transition(older, current)
+
+
 def main(workflow=None):
     descriptions = {
-        "edit": "Validate edited PJV TOML and refresh the generated tables without editing TOML.",
         "check": "Check PJV TOML definitions or generated tables without writing files.",
         "generate": "Generate and verify PJV C11 parameter tables without editing TOML.",
     }
     parser = argparse.ArgumentParser(description=descriptions.get(workflow, __doc__))
-    target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("--output", type=Path, help="output path without .h or .c")
-    target.add_argument("--demo", action="store_true", help="use the repository demo inputs and output")
+    parser.add_argument("--output", type=Path, required=True, help="output path without .h or .c")
     parser.set_defaults(validate=False, check=False)
-    if workflow == "edit":
-        parser.add_argument("--toml-only", dest="validate", action="store_true",
-                            help="validate edits without accessing output files")
-    elif workflow == "check":
+    if workflow == "check":
         parser.add_argument("--sync", dest="check", action="store_true",
                             help="also check that the generated files match")
     elif workflow is None:
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--validate", action="store_true", help="validate inputs without accessing output files")
         mode.add_argument("--check", action="store_true", help="check existing files without writing")
-    parser.add_argument("inputs", nargs="*", type=Path, help="TOML parameter definition files")
+    parser.add_argument("--baseline", action="append", type=Path, default=[],
+                        help="read-only previous-release TOML (repeatable; not generated)")
+    parser.add_argument("inputs", nargs="+", type=Path, help="TOML parameter definition files")
     args = parser.parse_args()
-    if args.demo:
-        if args.inputs:
-            parser.error("--demo cannot be used with explicit inputs")
-        params = Path(__file__).resolve().parents[2] / "examples" / "params"
-        inputs = [params / f"{name}.toml" for name in ("factory", "settings_v1", "settings_v2")]
-        output = params / "demo_params"
-    else:
-        if not args.inputs:
-            parser.error("--output requires at least one TOML input")
-        inputs = args.inputs
-        output = args.output
+    output = args.output
     try:
-        schemas, sources = load(inputs)
+        schemas, sources = load(args.inputs)
+        baseline, _ = load(args.baseline)
         headers = parameter_headers(sources)
         comments = {path: {header: info[2] for header, info in entries.items() if info[2] is not None}
                     for path, entries in headers.items()}
         files = render(schemas, output.name, comments)
+        check_retirement(schemas, baseline)
         if workflow is not None:
             check_source_layout(schemas, headers)
         if args.validate or (workflow == "check" and not args.check):
@@ -344,7 +402,7 @@ def main(workflow=None):
         if not args.check:
             for path, content in outputs:
                 path.write_text(content, encoding="utf-8", newline="\n")
-        if args.check or workflow in ("edit", "generate"):
+        if args.check or workflow == "generate":
             stale = [str(path) for path, content in outputs
                      if not path.is_file() or path.read_text(encoding="utf-8") != content]
             if stale:

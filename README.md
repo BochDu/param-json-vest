@@ -45,10 +45,10 @@
 | [`pjv/convert/`](pjv/convert/) | 可选的双向内存转换、私有 JSON 编解码和适配版 Parson 源码 |
 | [`pjv/CMakeLists.txt`](pjv/CMakeLists.txt) | 唯一的构建文件：定义 `pjv::pjv`、编译期功能开关和自定义分配器辅助函数；可独立构建，也可直接 `add_subdirectory(pjv)` |
 | [`pjv_tool/snapshot/`](pjv_tool/snapshot/) | 主机快照转换命令 `pjv_convert`（JSON ↔ BIN） |
-| [`pjv_tool/toml/`](pjv_tool/toml/) | [TOML 规则](docs/PJV_TOML_RULE.md)及[修改](pjv_tool/toml/pjv-toml-edit/SKILL.md)、[检查](pjv_tool/toml/pjv-toml-check/SKILL.md)、[生成](pjv_tool/toml/pjv-toml-generate/SKILL.md)工具 |
+| [`pjv_tool/toml/`](pjv_tool/toml/) | [TOML 规则](pjv_tool/toml/PJV_TOML_RULE.md)及[检查](pjv_tool/toml/pjv-toml-check/SKILL.md)、[生成](pjv_tool/toml/pjv-toml-generate/SKILL.md)工具 |
 | [`examples/`](examples/) | 接入示例、[`examples/storage/`](examples/storage/) 的 POSIX 存储、[`examples/sync/`](examples/sync/) 的 Windows / POSIX 锁适配 |
 | [`tests/`](tests/) | 回归测试、性能基准与接入检查 |
-| [`docs/`](docs/) | 使用说明、项目边界与 TOML 规则 |
+| [`docs/`](docs/) | 使用说明与项目边界 |
 | [`pjv/parson/`](pjv/parson/) | 平铺的 Parson 上游源码与许可证 |
 
 参数类型、默认值、回调和错误处理见 [`USAGE.md`](docs/USAGE.md)，项目目标与设计边界见 [`PROJECT_SCOPE.md`](docs/PROJECT_SCOPE.md)。
@@ -63,7 +63,13 @@ cmake --build build-example --config Release --target pjv_demo
 cmake -E chdir build-example ctest -C Release -R "^pjv[.]demo$" -V
 ```
 
-示例参数见 [`examples/params/`](examples/params/)。构建直接使用已提交的生成代码，不需要 Python；维护参数定义时使用[代码导航](#代码导航)中的 TOML 工具。工厂文件是受限文件，密钥引用没有默认值。`main` 按启动、产线配置、UI 设置、OTA、写入门槛和恢复出厂分段，在各场景直接展示 PJV API 和调用前的宿主判断。写入来源在 `write_sources` 中集中登记，通过枚举索引选择；示例仅在模拟的已认证产线会话中安装工厂文件的鉴权回调，普通会话不会因传入 `factory` 来源名而获得授权。实际接入应先由宿主认证调用者，再为其提供相应权限。
+示例使用 [`settings.toml`](examples/params/settings.toml) 定义现行用户设置，[`factory.toml`](examples/params/factory.toml) 定义独立的受限工厂快照，密钥引用没有默认值。OTA 的旧快照由 C 示例模拟，不另维护一份设置清单。构建直接使用已提交的生成代码，不需要 Python。改动示例参数后，可从仓库根目录用 Python 3.11+ 重新生成：
+
+```sh
+python -B pjv_tool/toml/pjv-toml-generate/scripts/pjv_toml_generate.py --output examples/params/demo_params examples/params/factory.toml examples/params/settings.toml
+```
+
+`main` 按启动、产线配置、UI 设置、OTA、写入门槛和恢复出厂分段，在各场景直接展示 PJV API 和调用前的宿主判断。写入来源在 `write_sources` 中集中登记，通过枚举索引选择；示例仅在模拟的已认证产线会话中安装工厂文件的鉴权回调，普通会话不会因传入 `factory` 来源名而获得授权。实际接入应先由宿主认证调用者，再为其提供相应权限。
 
 | 场景 | 宿主做什么 | PJV 做什么 |
 | --- | --- | --- |
@@ -112,10 +118,10 @@ CMake 目标只向下游传递库头文件搜索路径：核心为 `pjv/`，启�
 
 ### 日常读写
 
-以 [`settings_v1.toml`](examples/params/settings_v1.toml) 的整型风速为例：用生成的访问器获取键引用，数值接口仍使用 `double`。以下演示单键读写；同时更新风速和静音模式时，参照 [`examples/demo.c`](examples/demo.c) 使用批量写入：
+以 [`settings.toml`](examples/params/settings.toml) 的整型风速为例：用生成的访问器获取键引用，数值接口仍使用 `double`。以下演示单键读写；同时更新风速和静音模式时，参照 [`examples/demo.c`](examples/demo.c) 使用批量写入：
 
 ```c
-const pjv_ref speed = pjv_param_ref_settings_v1_fan_speed();
+const pjv_ref speed = pjv_param_ref_settings_fan_speed();
 double current_speed;
 pjv_status status = pjv_get_number(ctx, speed, &current_speed);
 if (status == PJV_OK && current_speed > 2) {

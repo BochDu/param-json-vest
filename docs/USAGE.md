@@ -21,7 +21,7 @@
 
 ## 参数清单
 
-参数定义见 [TOML 规则](PJV_TOML_RULE.md)和 [TOML 示例](../examples/params/settings_v1.toml)。维护参数时使用[修改工具](../pjv_tool/toml/pjv-toml-edit/SKILL.md)、[检查工具](../pjv_tool/toml/pjv-toml-check/SKILL.md)或[生成工具](../pjv_tool/toml/pjv-toml-generate/SKILL.md)。
+参数定义见 [TOML 规则](../pjv_tool/toml/PJV_TOML_RULE.md)和 [TOML 示例](../examples/params/settings.toml)。修改 TOML 后，仅校验时使用[检查工具](../pjv_tool/toml/pjv-toml-check/SKILL.md)，需要更新 C 表时使用[生成工具](../pjv_tool/toml/pjv-toml-generate/SKILL.md)。
 
 固件只需将生成的 `.c` 编译一次，并在使用处包含对应的 `.h`；构建不需要 Python 或 TOML 解析器。提交 TOML 和生成文件。注册文件配置和获取参数引用的用法见 [`examples/demo.c`](../examples/demo.c)。如果运行时需要设置快照路径，请在 TOML 中配置稳定的 `name`，再修改文件配置副本中的 `.path`。
 

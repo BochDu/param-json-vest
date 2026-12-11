@@ -46,6 +46,77 @@ class CodegenTest(unittest.TestCase):
         script = TOML_TOOL / f"pjv-toml-{name}" / "scripts" / f"pjv_toml_{name}.py"
         return self.run_tool(script, *options, "--output", self.output, path, cwd=self.temp)
 
+    def version(self, release, *, schema="settings", name="settings", active=("kept",), retired=""):
+        body = (f'[schemas.{schema}]\nname = "{name}"\npath_stem = "settings"\n'
+                f'default_id = "{release}"\n')
+        for key in sorted(active):
+            body += COMMENTS + f"[schemas.{schema}.groups.g.{key}]\n" + SWITCH
+        if retired:
+            body += f"[schemas.{schema}.retired.g.legacy]\n" + retired
+        return self.input(body, f"{release}.toml")
+
+    def test_retired_fields_and_baseline_are_not_generated(self):
+        old = self.version("v1", active=("kept", "legacy"))
+        new = self.version("v2", retired='since = "2"\nreason = "Removed"\n')
+        before = [path.read_bytes() for path in (old, new)]
+        generated = self.workflow("generate", new, "--baseline", old)
+        self.assertEqual(generated.returncode, 0, generated.stderr)
+        sync = self.workflow("check", new, "--baseline", old, "--sync")
+        self.assertEqual(sync.returncode, 0, sync.stderr)
+        self.assertEqual([path.read_bytes() for path in (old, new)], before)
+        for suffix in (".c", ".h"):
+            content = self.output.with_suffix(suffix).read_text(encoding="utf-8")
+            self.assertIn("pjv_schema_file_settings", content)
+            self.assertNotIn("legacy", content.lower())
+            self.assertNotIn("Removed", content)
+        source = self.output.with_suffix(".c").read_text(encoding="utf-8")
+        self.assertIn('.default_id = "v2"', source)
+        self.assertNotIn('.default_id = "v1"', source)
+
+    def test_retirement_transitions_are_rejected_by_all_workflows(self):
+        v1 = self.version("v1", active=("kept", "legacy"))
+        v2 = self.version("v2", retired='since = "2"\nreason = "Removed"\n')
+        cases = ((v1, (), "", "removed field g.legacy"),
+                 (v2, ("legacy",), "", "cannot reuse retired field g.legacy"),
+                 (v2, (), "", "must retain retired field g.legacy"),
+                 (v2, (), 'since = "3"\nreason = "Removed"\n', "and its since value"))
+        for baseline, extra, retired, error in cases:
+            v3 = self.version("v3", active=("kept", *extra), retired=retired)
+            for tool in ("check", "generate"):
+                with self.subTest(tool=tool, error=error):
+                    result = self.workflow(tool, v3, "--baseline", baseline)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(error, result.stderr)
+                    self.assertFalse(self.output.with_suffix(".c").exists())
+
+    def test_baseline_requires_stable_schema_id_and_name(self):
+        old = self.version("v1", retired='since = "1"\nreason = "Removed"\n')
+        renamed_id = self.version("v2_id", schema="other")
+        renamed_file = self.version("v2_name", name="other")
+        for path, error in ((renamed_id, "missing current schema with the same ID"),
+                            (renamed_file, "name must match baseline schema")):
+            with self.subTest(error=error):
+                result = self.workflow("check", path, "--baseline", old)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(error, result.stderr)
+
+    def test_removed_previous_field_is_rejected(self):
+        path = self.input(CONFIG + 'previous = "test_v1"\n' + COMMENTS + HEADER + SWITCH)
+        result = self.workflow("check", path)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unknown field(s): previous", result.stderr)
+
+    def test_retired_entry_validation(self):
+        cases = ((('kept', 'legacy'), 'since = "2"\nreason = "Removed"\n', "is still active"),
+                 (("kept",), 'since = "2"\n', ".reason"),
+                 (("kept",), 'since = "2"\nreason = " "\n', "expected nonblank text"),
+                 (("kept",), 'since = "2"\nreason = "Removed"\ndefault = true\n', "unknown field(s): default"))
+        for active, metadata, error in cases:
+            with self.subTest(error=error):
+                result = self.workflow("check", self.version("v2", active=active, retired=metadata))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(error, result.stderr)
+
     def test_check_workflow_is_read_only(self):
         path = self.input(CONFIG + COMMENTS + HEADER + SWITCH)
         header = self.output.with_suffix(".h")
@@ -58,16 +129,19 @@ class CodegenTest(unittest.TestCase):
         self.assertEqual(header.read_text(encoding="utf-8"), "stale")
         self.assertFalse(self.output.with_suffix(".c").exists())
 
-    def test_edit_workflow_validates_without_editing_toml(self):
+    def test_check_then_generate_preserves_toml(self):
         body = CONFIG + COMMENTS + HEADER + SWITCH
         path = self.input(body)
-        valid = self.workflow("edit", path, "--toml-only")
+        valid = self.workflow("check", path)
         self.assertEqual(valid.returncode, 0, valid.stderr)
         self.assertFalse(self.output.with_suffix(".h").exists())
-        refreshed = self.workflow("edit", path)
+        self.assertFalse(self.output.with_suffix(".c").exists())
+        refreshed = self.workflow("generate", path)
         self.assertEqual(refreshed.returncode, 0, refreshed.stderr)
         self.assertTrue(self.output.with_suffix(".h").exists())
         self.assertTrue(self.output.with_suffix(".c").exists())
+        synced = self.workflow("check", path, "--sync")
+        self.assertEqual(synced.returncode, 0, synced.stderr)
         self.assertEqual(path.read_text(encoding="utf-8"), body)
 
     def test_generate_workflow_preserves_outputs_on_validation_failures(self):
@@ -149,7 +223,7 @@ class CodegenTest(unittest.TestCase):
                 self.assertFalse(self.output.with_suffix(".h").exists())
 
     def test_demo_is_current_and_input_order_does_not_matter(self):
-        files = [PARAMS / f"{name}.toml" for name in ("factory", "settings_v1", "settings_v2")]
+        files = [PARAMS / f"{name}.toml" for name in ("factory", "settings")]
         result = self.generate(*reversed(files), check=True, output=PARAMS / "demo_params")
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -272,9 +346,22 @@ c = { type = "bool", default = false }
         self.assertEqual(header.read_bytes(), b"\xff")
         self.assertFalse(self.output.with_suffix(".c").exists())
 
-    def test_demo_target_resolves_paths_independently_of_working_directory(self):
-        result = self.run_tool(TOOL, "--demo", "--check", cwd=self.temp)
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_explicit_paths_from_another_working_directory(self):
+        path = self.input(CONFIG + COMMENTS + HEADER + SWITCH, "application.toml")
+        generated = self.run_tool(TOOL, "--output", self.output.name, path.name, cwd=self.temp)
+        self.assertEqual(generated.returncode, 0, generated.stderr)
+        checked = self.run_tool(TOOL, "--check", "--output", self.output, path, cwd=self.temp)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_requires_explicit_output_and_inputs(self):
+        path = self.input(CONFIG + COMMENTS + HEADER + SWITCH)
+        for args, missing in (((path,), "--output"), (("--output", self.output), "inputs")):
+            with self.subTest(missing=missing):
+                result = self.run_tool(TOOL, *args, cwd=self.temp)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"the following arguments are required: {missing}", result.stderr)
+        self.assertFalse(self.output.with_suffix(".h").exists())
+        self.assertFalse(self.output.with_suffix(".c").exists())
 
     def test_check_does_not_change_stale_outputs(self):
         path = self.input(CONFIG + '[schemas.test.groups.g]\nk = { type = "bool", default = false }\n')

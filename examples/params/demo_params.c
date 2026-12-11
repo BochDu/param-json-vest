@@ -26,67 +26,9 @@ const pjv_file_config pjv_schema_file_factory = {
     .restricted_write = true,
 };
 
-/* ===== Schema: settings_v1 ===== */
+/* ===== Schema: settings ===== */
 
-static const pjv_param pjv_params_settings_v1[] = {
-    /* Group: fan */
-    /*
-     * 中文: 记录用户选择的风扇静音模式；true 表示启用，false 表示关闭，v1 内置默认关闭。
-     * English: Stores the user's fan quiet-mode setting. True enables quiet mode, false disables it, and the built-in v1 default is false.
-     */
-    {
-        .key = {.group = "fan", .key = "quiet_mode"},
-        .type = PJV_BOOL,
-        .default_value = {
-            .type = PJV_BOOL,
-            .as.boolean = false,
-        },
-    },
-    /*
-     * 中文: 设置风扇档位，不表示转速；只允许 1 到 5 的整数，v1 内置默认是 2 档，用户显式设置优先于默认值。
-     * English: Selects a fan level, not a rotational speed. Only integer levels 1 through 5 are valid; v1 defaults to level 2, and an explicit user setting takes precedence.
-     */
-    {
-        .key = {.group = "fan", .key = "speed"},
-        .type = PJV_NUMBER,
-        .default_value = {
-            .type = PJV_NUMBER,
-            .as.number = 2.0,
-        },
-        .integer_only = true,
-        .bounds = &(const pjv_bounds){.min = 1.0, .max = 5.0},
-    },
-
-    /* Group: sensor */
-    /*
-     * 中文: 保存产线传感器校准的偏移量；示例未指定物理单位，只允许 -20 到 20 的整数，v1 内置默认 0 表示没有偏移。
-     * English: Stores the factory sensor calibration offset. The demo assigns no physical unit; it accepts integers from -20 to 20, and v1 defaults to 0 (no offset).
-     */
-    {
-        .key = {.group = "sensor", .key = "offset"},
-        .type = PJV_NUMBER,
-        .default_value = {
-            .type = PJV_NUMBER,
-            .as.number = 0.0,
-        },
-        .integer_only = true,
-        .bounds = &(const pjv_bounds){.min = -20.0, .max = 20.0},
-    },
-};
-
-/* File configuration. */
-const pjv_file_config pjv_schema_file_settings_v1 = {
-    .path = "settings." PJV_SNAPSHOT_EXTENSION,
-    .default_id = "air-v1",
-    .params = pjv_params_settings_v1,
-    .param_count = sizeof(pjv_params_settings_v1) / sizeof(pjv_params_settings_v1[0]),
-    .name = "settings",
-    .restricted_write = false,
-};
-
-/* ===== Schema: settings_v2 ===== */
-
-static const pjv_param pjv_params_settings_v2[] = {
+static const pjv_param pjv_params_settings[] = {
     /* Group: fan */
     /*
      * 中文: 记录是否启用风扇自动恢复；true 表示启用，false 表示关闭。此项是 v2 新增参数，内置默认值为 true；示例通过 OTA 同步把该默认值加入旧快照。
@@ -145,11 +87,11 @@ static const pjv_param pjv_params_settings_v2[] = {
 };
 
 /* File configuration. */
-const pjv_file_config pjv_schema_file_settings_v2 = {
+const pjv_file_config pjv_schema_file_settings = {
     .path = "settings." PJV_SNAPSHOT_EXTENSION,
     .default_id = "air-v2",
-    .params = pjv_params_settings_v2,
-    .param_count = sizeof(pjv_params_settings_v2) / sizeof(pjv_params_settings_v2[0]),
+    .params = pjv_params_settings,
+    .param_count = sizeof(pjv_params_settings) / sizeof(pjv_params_settings[0]),
     .name = "settings",
     .restricted_write = false,
 };
